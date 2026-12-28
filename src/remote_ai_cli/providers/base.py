@@ -1,0 +1,86 @@
+"""Provider interface (M06): one abstraction over Claude/Codex CLI backends.
+
+Design notes (from spikes/s3-claude-headless/SPIKE_REPORT.md):
+- Claude adapter uses headless mode + stream-json, NOT ANSI parsing.
+- Each provider session wraps one long-lived CLI process speaking
+  stream-json over binary pipes; prompts are queued and delivered serially.
+- Interrupt is a control message on stdin, not process kill.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from enum import StrEnum
+from typing import Protocol
+
+
+class ProviderStatus(StrEnum):
+    """Session state, mapped from structured provider events (never ANSI)."""
+
+    CREATING = "CREATING"
+    IDLE = "IDLE"  # provider process alive, no turn running
+    RUNNING = "RUNNING"  # a turn is executing
+    ERROR = "ERROR"
+    CLOSED = "CLOSED"
+
+
+@dataclass(frozen=True)
+class ProviderEvent:
+    """Structured event extracted from provider output.
+
+    kind: "text" (assistant text) | "system" | "result" (turn finished) | "log"
+    """
+
+    kind: str
+    text: str
+    is_result: bool = False
+    is_error: bool = False
+    provider_session_id: str | None = None
+
+
+@dataclass
+class ProviderSession:
+    """Handle for one AI CLI session, independent of how it is implemented."""
+
+    session_id: str
+    provider: str
+    cwd: str
+    status: ProviderStatus = ProviderStatus.CREATING
+    provider_session_id: str | None = None
+    last_error: str = ""
+    extra: dict[str, object] = field(default_factory=dict)
+
+
+class SessionProvider(Protocol):
+    """Backend contract. Implementations: ClaudeProvider (M06), CodexProvider (S6)."""
+
+    name: str
+
+    def start(self, session_id: str, cwd: str) -> ProviderSession:
+        """Create (or lazily attach to) a provider session. Must not block long."""
+        ...
+
+    def send_prompt(self, session: ProviderSession, prompt: str) -> None:
+        """Queue a prompt for the session. Returns immediately; the provider
+        delivers it on its worker and emits events via the session callback."""
+        ...
+
+    def interrupt(self, session: ProviderSession) -> None:
+        """Abort the running turn. No-op if idle."""
+        ...
+
+    def close(self, session: ProviderSession) -> None:
+        """Terminate the underlying process and release resources."""
+        ...
+
+    def on_event(
+        self,
+        session: ProviderSession,
+        callback: EventCallback,
+    ) -> None:
+        """Register the output callback for this session."""
+        ...
+
+
+EventCallback = Callable[[ProviderSession, ProviderEvent], None]
