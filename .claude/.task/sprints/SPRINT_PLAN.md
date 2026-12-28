@@ -12,7 +12,7 @@
 | S3 | M05 + Spike PTY/SDK | Terminal Manager + spike Claude Code headless | 🔜 |
 | S4 | M06 + M08 | Claude adapter + Session Manager (multi-session) | ✅ Code done (chưa commit) |
 | S5 | M09 + M10 | Sheets Sidebar UI + Output synchronization | ✅ Code done (chưa commit) |
-| S6 | M07 + M11 + M12 | Codex adapter + Approval workflow + Recovery | 🔜 |
+| S6 | M07 + M11 + M12 | Codex adapter + Approval workflow + Recovery | ✅ Code done (chưa commit) |
 | S7 | M13 + M14 | Windows deployment + Testing & docs → MVP | 🔜 |
 
 ## Adjustments vs. original plan (main.md)
@@ -166,6 +166,78 @@ Làm sớm vì kết quả ảnh hưởng trực tiếp đến verify được S
 - Deploy Apps Script (dán Code.gs + tạo file Sidebar.html trong Apps Script editor) và test Sidebar với spreadsheet thật.
 - Verify polling feel thực tế (dashboard 5s / output 2.5s) với quota Sheets API — liên quan spike T2.9 còn blocked.
 - Sidebar chỉ hỗ trợ provider `claude`; thêm codex khi M07 xong (S6).
+
+## Sprint 6 – M07 + M11 + M12 (code side hoàn thành — CHƯA commit)
+
+### Spike trước (theo nguyên tắc plan): Codex App Server ✅
+
+- `spikes/s6-codex-app-server/` — 3 spike + SPIKE_REPORT.md
+- **Protocol chính thức có sẵn trong CLI:** `codex app-server generate-json-schema`
+  → không cần reverse-engineer; adapter bám theo schema 0.180.0
+- Handshake + thread/start đã verify thật (không cần auth); turn/start pipeline
+  verify thật (403 chỉ vì chưa `codex login` — chờ auth để test model call)
+- Bài học Windows: handshake phải đọc inline trước khi reader thread nhận pipe
+  (deadlock shim), initialize phải đăng ký pending correlation
+
+### M07 – Codex Integration
+
+- [x] T7.1 Research Codex App Server protocol — JSON-RPC 2.0 newline-delimited stdio (spike + schema chính thức)
+- [x] T7.2 Codex process launcher — `providers/codex_provider.py` `_CodexServer`: 1 process dùng chung cho mọi session (server đa thread), npm shim `codex.cmd` + shell=True
+- [x] T7.3 JSON-RPC client — correlation theo request id, request/response/notification/server-request 4 loại message
+- [x] T7.4 Initialization handshake — initialize + `notifications/initialized`, inline-read tránh deadlock Windows
+- [x] T7.5 Thread creation — `thread/start` (cwd, approvalPolicy, sandbox, model từ config)
+- [x] T7.6 Thread resume — `thread/resume` khi `provider_session_id` đã có (recovery M12)
+- [x] T7.7 Turn start — `turn/start` với `input:[{type:"text",text:...}]`, fire-and-forget
+- [x] T7.8 Turn interrupt — `turn/interrupt` với threadId + turnId đang chạy (track từ `turn/started`)
+- [x] T7.9 Event reader — agentMessage delta/completed → text events; commandExecution → log events; error → status ERROR
+- [x] T7.10 Approval handling — server→client `item/*/requestApproval` → `ProviderEvent(kind="approval_request")` → M11
+- [x] T7.11 Status synchronization — `thread/status/changed` map: active→RUNNING, active+waitingOnApproval→PENDING_APPROVAL, idle→IDLE, systemError→ERROR; `turn/completed` xác định kết quả
+- [x] T7.12 Provider session persistence — threadId ghi SQLite ngay khi start (không đợi event đầu tiên)
+
+### M11 – Security and Approval
+
+- [x] T11.1 Project whitelist — đã có từ S2/S4 (giữ nguyên)
+- [x] T11.2 Command validation — đã có từ S2/S4
+- [x] T11.4 Approval workflow — `approval_manager.py` + AgentCore gate:
+  - `agent.approve_actions` config: action nào phải chờ duyệt (mặc định trống)
+  - Command nhạy cảm → tạo approval row (SQLite + mirror APPROVALS sheet) → chờ APPROVE/DENY
+  - DENIED/TIMEOUT → command FAILED với lý do rõ (E2E-16)
+- [x] T11.5 Sensitive action detection — qua `approve_actions` config (danh sách action cần duyệt)
+- [x] T11.6 Provider permission configuration — codex `approval_policy` (never/on-request) + claude `permission_mode` (có sẵn)
+- [x] T11.8 Audit logging — mọi quyết định ghi events stream (`[approval] ... -> APPROVED/DENIED (by X)`) + cột decided_by/decided_at
+- [x] T11.10 Command expiration — đã có từ S1/S2 (TTL)
+- [x] T11.11 Approval timeout — `agent.approval_timeout_seconds` (mặc định 600s); boot expire approval mồ côi; timeout → TIMEOUT status
+- [x] Actions APPROVE/DENY mới trong COMMANDS (machine B gửi, payload `{approval_id, session_id?, provider_approval_id?, decided_by}`)
+- [x] Provider-level approvals (codex mid-turn): status PENDING_APPROVAL mới; resolve qua `resolve_approval()` → decision accept/decline
+- [x] Sidebar: panel Approvals (Approve/Deny buttons), provider Codex trong selector, badge PENDING_APPROVAL — `Code.gs` (`getPendingApprovals`, `sidebarApprove/Deny`) + `Sidebar.html`
+- [ ] T11.3/T11.7/T11.9 — user authorization / credential protection / session access control: đã có từ trước (service account key không vào git, sheet chỉ chứa protocol data); review lại ở S7
+
+### M12 – Recovery and Reliability
+
+- [x] T12.1–12.2 Google API reconnect + network recovery — đã có từ S1/S2 (retry tenacity + buffer giữ khi lỗi)
+- [x] T12.3 Process crash recovery — codex app-server chết → `check_worker_health()` phát hiện trong heartbeat, emit event cảnh báo; claude child death → reader thread tự report ERROR
+- [x] T12.4 Stale command detection — CLAIMED cũ → FAILED khi boot (có từ S2); approval PENDING khi boot → TIMEOUT
+- [x] T12.5 Heartbeat timeout — sidebar tự suy OFFLINE sau 90s (có từ S5)
+- [x] T12.6 SQLite checkpoint recovery — events SQLite-first, flush lại khi online (có từ S2)
+- [x] T12.7 Pending output recovery — đã có (unsynced events kept + retry)
+- [x] T12.8 Duplicate command prevention — UNIQUE command_id + conditional claim (có từ S2)
+- [x] T12.9 Session state reconciliation — boot: session → ERROR (có từ S4); **mới: codex thread resume qua `provider_session_id`** — restart agent có thể resume thread cũ thay vì mất context
+- [x] T12.10 Graceful shutdown — mở rộng: stop codex app-server process cùng manager.close_all()
+- [x] T12.11 Log rotation — có từ S1
+- Worker health monitoring (T4.12 dời từ S2) → gộp vào T12.3 ✅
+
+### Tests (26 test mới, tổng 98/98 pass)
+
+- `test_codex_provider.py` (13): thread status mapping (idle/active/waitingOnApproval/systemError), agentMessage delta, turn completed ok/failed/interrupted, notification lọc theo threadId, item completed (agentMessage + commandExecution), approval server-request → callback + PENDING_APPROVAL, unknown server request → empty result, response correlation, error response, turn tracking
+- `test_approval.py` (13): ApprovalManager CRUD + decide idempotent + aliases (denied/reject) + timeout expiry; AgentCore gating: DENIED → FAILED không chạy action (E2E-16), APPROVED → chạy + prompt tới provider, non-sensitive không cần approval, APPROVE/DENY commands, approve unknown/missing id → FAILED, sheet-side decision reconcile, boot expire
+
+**Kiểm chứng:** pytest **98/98** · mypy strict **clean** (src) · ruff check/format **clean** · smoke test adapter thật: handshake + thread/start OK, turn pipeline OK (403 chỉ vì chưa login codex).
+
+### Còn lại của S6 (cần bạn làm)
+
+- `codex login` (ChatGPT auth hoặc API key) → verify turn thật + interrupt giữa turn (E2E-05, E2E-09).
+- Test approval mid-turn thật: set `agent.codex.approval_policy: on-request` + prompt buộc dùng command.
+- Deploy Apps Script mới (Code.gs + Sidebar.html) lên spreadsheet thật.
 
 ### Definition of Done (S1)
 
