@@ -28,6 +28,11 @@ from datetime import UTC, datetime
 from typing import Any
 
 from remote_ai_cli.ansi import strip_ansi
+from remote_ai_cli.approval_manager import (
+    STATUS_APPROVED,
+    STATUS_DENIED,
+    ApprovalManager,
+)
 from remote_ai_cli.command_reader import CommandReader
 from remote_ai_cli.config import AppConfig
 from remote_ai_cli.db import Database
@@ -65,6 +70,12 @@ class AgentCore:
         self.cmd_repo = CommandRepository(db)
         self.event_repo = EventRepository(db)
         self.session_repo = SessionRepository(db)
+        self.approvals = ApprovalManager(
+            db,
+            host_id=cfg.host.id,
+            timeout_seconds=cfg.agent.approval_timeout_seconds,
+            on_event=self.emit_event,
+        )
         self._stop = False
         # Injectable sink for unit tests; production uses OutputWriter.
         self._sink: _OutputSink | None = None
@@ -85,6 +96,7 @@ class AgentCore:
         last_poll = 0.0
         last_flush = 0.0
         last_heartbeat = 0.0
+        last_approval = 0.0
         while not self._stop:
             now = time.monotonic()
             if now - last_poll >= self.cfg.polling.command_interval_seconds:
@@ -96,6 +108,9 @@ class AgentCore:
             if now - last_heartbeat >= self.cfg.host.heartbeat_interval_seconds:
                 self.heartbeat()
                 last_heartbeat = now
+            if now - last_approval >= self.cfg.agent.approval_poll_interval_seconds:
+                self.poll_approvals_once()
+                last_approval = now
             time.sleep(1.0)
 
     def stop(self) -> None:
@@ -105,6 +120,14 @@ class AgentCore:
                 self.manager.close_all()
             except Exception as exc:
                 logger.warning("Closing sessions on shutdown failed: %s", exc)
+        # M12 worker health: stop the codex app-server process too.
+        for provider in getattr(self.manager, "providers", {}).values():
+            server = getattr(provider, "_server", None)
+            if server is not None:
+                try:
+                    server.stop()
+                except Exception as exc:
+                    logger.debug("Stopping provider server failed: %s", exc)
 
     # --- boot recovery -------------------------------------------------------
 
@@ -114,6 +137,11 @@ class AgentCore:
         for row in rows:
             logger.warning("Recovering stale CLAIMED command %s -> FAILED", row["command_id"])
             self.cmd_repo.finish(row["command_id"], STATUS_FAILED, error="agent restarted mid-run")
+        # M11: approvals still PENDING at boot will never be answered in time —
+        # expire them so the UI does not show ghosts.
+        timed_out = self.approvals.expire_timeouts()
+        for row in timed_out:
+            self._mirror_approval(row["approval_id"], "TIMEOUT")
 
     # --- command loop ----------------------------------------------------------
 
@@ -160,6 +188,7 @@ class AgentCore:
         try:
             self._validate(row)
             self._mark_sheet_claimed(command_id, sheet_row)
+            self._maybe_require_approval(row)
             self._execute(row)
             self.cmd_repo.finish(command_id, STATUS_DONE)
             self._sheet_finish(command_id, STATUS_DONE, row_index=sheet_row)
@@ -171,6 +200,67 @@ class AgentCore:
             self._sheet_finish(command_id, STATUS_FAILED, error=str(exc), row_index=sheet_row)
             return False
 
+    def _maybe_require_approval(self, row: sqlite3.Row) -> None:
+        """M11 sensitive-action gate: sensitive commands wait for APPROVE/DENY.
+
+        The command stays CLAIMED (not re-executable) while the approval is
+        pending; the wait is bounded by approval_timeout_seconds. A DENIED or
+        TIMEOUT approval fails the command with a clear reason (E2E-16).
+        """
+        action = row["action"].upper()
+        sensitive = tuple(self.cfg.agent.approve_actions)
+        if action not in {a.upper() for a in sensitive}:
+            return
+        existing = self.approvals.pending_for_command(row["command_id"])
+        if existing is not None:
+            approval_id = existing["approval_id"]
+        else:
+            approval_id = self.approvals.create_request(
+                session_id=row["session_id"],
+                command_id=row["command_id"],
+                action=action,
+                detail=f"Command {row['command_id']} ({action}) requires approval",
+            )
+        self._mirror_approval_new(approval_id)
+        self.emit_event(
+            row["session_id"],
+            "system",
+            f"[approval] {approval_id}: {action} waits for APPROVE/DENY "
+            f"(timeout {self.cfg.agent.approval_timeout_seconds}s)",
+        )
+        if not self.wait_for_approval(approval_id, float(self.cfg.agent.approval_timeout_seconds)):
+            final = self.approvals.get(approval_id)
+            status = final["status"] if final else "TIMEOUT"
+            raise PermissionError(
+                f"Approval {approval_id} {status} — command not executed (E2E-16)"
+            )
+
+    def _mirror_approval_new(self, approval_id: str) -> None:
+        """Append the new approval row to the APPROVALS sheet (best effort)."""
+        row = self.approvals.get(approval_id)
+        if row is None:
+            return
+        try:
+            self.sheets.append_rows(
+                "APPROVALS",
+                [
+                    [
+                        row["approval_id"],
+                        row["created_at"],
+                        row["host_id"],
+                        row["session_id"],
+                        row["command_id"],
+                        row["action"],
+                        row["detail"],
+                        row["status"],
+                        row["decided_by"] or "",
+                        row["decided_at"] or "",
+                    ]
+                ],
+            )
+        except Exception as exc:
+            logger.debug("APPROVALS sheet append failed: %s", exc)
+
     def _validate(self, row: sqlite3.Row) -> None:
         """Security gate (early M11): project whitelist before any execution."""
         action = row["action"].upper()
@@ -180,6 +270,12 @@ class AgentCore:
             project_id = str(_parse_payload(row["payload"]).get("project_id", ""))
             if not self.session_repo.is_project_allowed(project_id):
                 raise PermissionError(f"Project {project_id} not whitelisted (E2E-15)")
+            return
+
+        if action in ("APPROVE", "DENY"):
+            # Approval decisions target approval rows; the approval_id in the
+            # payload is itself the authorization check (decide_from_sheet
+            # rejects unknown/already-decided approvals).
             return
 
         session_id = row["session_id"]
@@ -195,10 +291,19 @@ class AgentCore:
         """Dispatch one command to the Session Manager (Sprint 4 / M08)."""
         action = row["action"].upper()
         payload: dict[str, Any] = _parse_payload(row["payload"])
+        # Re-read: the approval wait may have taken a while; payload-level
+        # session_id overrides are also applied here.
+        fresh = self.db.one("SELECT * FROM commands WHERE command_id = ?", (row["command_id"],))
+        if fresh is not None:
+            row = fresh
         session_id = row["session_id"]
 
         if action == "PING":
             self.emit_event(session_id, "system", "[agent] pong")
+            return
+
+        if action in ("APPROVE", "DENY"):
+            self._handle_approval_decision(action, payload)
             return
 
         manager = self.manager
@@ -245,6 +350,120 @@ class AgentCore:
     def _require_session(self, session_id: str) -> None:
         if not session_id:
             raise SessionError("This action requires a session_id")
+
+    # --- approval workflow (M11) ------------------------------------------------
+
+    def _handle_approval_decision(self, action: str, payload: dict[str, Any]) -> None:
+        """APPROVE/DENY command from machine B: decide a pending approval.
+
+        Provider-level approvals (codex mid-turn requests) are answered via
+        SessionManager.approve; command-level ones just flip the APPROVALS row
+        and the waiting command loop picks it up.
+        """
+        approval_id = str(payload.get("approval_id", ""))
+        if not approval_id:
+            raise SessionError("APPROVE/DENY requires payload.approval_id")
+        decided_by = str(payload.get("decided_by", ""))
+        decision = "APPROVED" if action == "APPROVE" else "DENIED"
+
+        # 1. Provider-level (mid-turn) approval: answer the provider directly.
+        if self.manager is not None:
+            sess_id = str(payload.get("session_id", ""))
+            provider_approval = str(payload.get("provider_approval_id", ""))
+            if sess_id and provider_approval:
+                self.manager.approve(
+                    sess_id, provider_approval, "approve" if action == "APPROVE" else "deny"
+                )
+                self.approvals.audit(
+                    approval_id,
+                    f"[approval] {approval_id} -> {decision} (provider, by {decided_by})",
+                )
+                self._mirror_approval(approval_id, decision)
+                return
+
+        # 2. Command-level approval: record the decision.
+        final = self.approvals.decide_from_sheet(approval_id, decision, decided_by=decided_by)
+        if final is None:
+            raise SessionError(f"Approval {approval_id} not pending — cannot {action.lower()}")
+        self.approvals.audit(approval_id, f"[approval] {approval_id} -> {final} (by {decided_by})")
+        self._mirror_approval(approval_id, final)
+
+    def _mirror_approval(self, approval_id: str, status: str) -> None:
+        """Best-effort mirror of an approval decision to the APPROVALS sheet."""
+        row = self.approvals.get(approval_id)
+        if row is None:
+            return
+        now = datetime.now(UTC).isoformat()
+        try:
+            # Find the sheet row by approval_id (column A), then write H..J.
+            sheet_rows = self.sheets.read_sheet("APPROVALS")
+            for idx, srow in enumerate(sheet_rows[1:], start=2):
+                if srow and srow[0] == approval_id:
+                    self.sheets.batch_update(
+                        [
+                            {
+                                "range": f"APPROVALS!H{idx}:J{idx}",
+                                "values": [[status, str(row["decided_by"] or ""), now]],
+                            }
+                        ]
+                    )
+                    return
+        except Exception as exc:
+            logger.debug("APPROVALS sheet mirror failed: %s", exc)
+
+    def poll_approvals_once(self) -> int:
+        """One approval sweep: pull sheet decisions, expire timeouts.
+
+        Machine B may edit the APPROVALS sheet directly (Approve/Deny buttons);
+        the agent reconciles those decisions into SQLite on every sweep.
+        Returns number of decisions applied.
+        """
+        applied = 0
+        try:
+            rows = self.sheets.read_sheet("APPROVALS")
+        except Exception as exc:
+            logger.debug("APPROVALS poll failed: %s", exc)
+            return 0
+        for srow in rows[1:]:
+            if len(srow) < 8:
+                continue
+            approval_id, status = str(srow[0]), str(srow[7]).strip().upper()
+            if status not in ("APPROVED", "DENIED"):
+                continue
+            decided_by = str(srow[8]) if len(srow) > 8 else ""
+            final = self.approvals.decide_from_sheet(approval_id, status, decided_by=decided_by)
+            if final is not None:
+                applied += 1
+                self.approvals.audit(
+                    approval_id, f"[approval] {approval_id} -> {final} (sheet, by {decided_by})"
+                )
+        expired = self.approvals.expire_timeouts()
+        for row in expired:
+            self._mirror_approval(row["approval_id"], "TIMEOUT")
+            self.approvals.audit(row["approval_id"], f"[approval] {row['approval_id']} -> TIMEOUT")
+        return applied
+
+    def wait_for_approval(self, approval_id: str, timeout_seconds: float) -> bool:
+        """Block until the approval is decided or times out. Returns True if APPROVED.
+
+        Decision sources while waiting: the approvals table (APPROVE/DENY
+        commands and sheet polls update it) and a direct APPROVALS sheet sweep
+        so machine-B sheet edits are picked up without waiting for the loop.
+        """
+        deadline = time.monotonic() + timeout_seconds
+        while time.monotonic() < deadline and not self._stop:
+            row = self.approvals.get(approval_id)
+            if row is None:
+                return False
+            status = row["status"]
+            if status == STATUS_APPROVED:
+                return True
+            if status in (STATUS_DENIED, "TIMEOUT"):
+                return False
+            self.poll_approvals_once()
+            time.sleep(1.0)
+        row = self.approvals.get(approval_id)
+        return bool(row and row["status"] == STATUS_APPROVED)
 
     # --- output loop ------------------------------------------------------------
 
@@ -365,10 +584,31 @@ class AgentCore:
     # --- heartbeat / registry ------------------------------------------------------
 
     def heartbeat(self) -> None:
+        self.check_worker_health()
         try:
             self.register_host()
         except Exception as exc:
             logger.warning("Heartbeat failed: %s", exc)
+
+    def check_worker_health(self) -> None:
+        """M12/T4.12: provider process liveness. A dead codex app-server (or
+        claude child) is detected here and surfaced — sessions are already
+        reconciled per-session by the readers, this is the host-level alarm."""
+        manager = self.manager
+        if manager is None:
+            return
+        for session_id, handle in list(getattr(manager, "_handles", {}).items()):
+            provider = manager.providers.get(handle.provider)
+            if provider is None:
+                continue
+            server = getattr(provider, "_server", None)
+            if server is not None and not server.alive():
+                logger.error("codex app-server died — session %s affected", session_id)
+                self.emit_event(
+                    session_id,
+                    "system",
+                    "[agent] codex app-server process died — recreate the session",
+                )
 
     def register_host(self) -> None:
         now = datetime.now(UTC).isoformat()

@@ -24,7 +24,7 @@ logger = logging.getLogger(__name__)
 
 
 def build_providers(cfg: AppConfig) -> dict[str, SessionProvider]:
-    """Instantiate enabled provider adapters (M06: claude; M07: codex later)."""
+    """Instantiate enabled provider adapters (M06: claude, M07: codex)."""
     providers: dict[str, SessionProvider] = {}
     cc = cfg.agent.claude
     if cc.enabled:
@@ -35,6 +35,18 @@ def build_providers(cfg: AppConfig) -> dict[str, SessionProvider]:
             permission_mode=cc.permission_mode,
             allowed_tools=cc.allowed_tools,
             startup_timeout=cc.startup_timeout_seconds,
+        )
+    cx = cfg.agent.codex
+    if cx.enabled:
+        from remote_ai_cli.providers.codex_provider import CodexProvider
+
+        providers["codex"] = CodexProvider(
+            codex_exe=cx.exe or None,
+            approval_policy=cx.approval_policy,
+            sandbox=cx.sandbox,
+            model=cx.model,
+            startup_timeout=cx.startup_timeout_seconds,
+            approval_timeout=cx.approval_timeout_seconds,
         )
     return providers
 
