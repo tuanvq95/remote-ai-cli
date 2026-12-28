@@ -30,6 +30,8 @@ agent:
   command_ttl_seconds: 300
   # M08: maximum concurrent sessions on this host.
   max_sessions: 10
+  # M10: purge synced events + OUTPUT sheet rows older than N days (0 = forever).
+  output_retention_days: 7
   # M11 (early): session working dirs must be under one of these roots.
   # Empty list = accept any absolute path. e.g.:
   # project_root_dirs:

@@ -27,6 +27,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
+from remote_ai_cli.ansi import strip_ansi
 from remote_ai_cli.command_reader import CommandReader
 from remote_ai_cli.config import AppConfig
 from remote_ai_cli.db import Database
@@ -69,6 +70,8 @@ class AgentCore:
         self._sink: _OutputSink | None = None
         # Session manager (M08) — injected so tests can use a fake provider.
         self.manager: SessionManager | None = None
+        # Last retention-purge timestamp; -inf so the first flush may purge.
+        self._last_purge: float = float("-inf")
 
     # --- lifecycle -----------------------------------------------------------
 
@@ -246,7 +249,12 @@ class AgentCore:
     # --- output loop ------------------------------------------------------------
 
     def emit_event(self, session_id: str, stream: str, text: str) -> None:
-        """Persist event to SQLite first (recovery), then buffer for Sheets."""
+        """Persist event to SQLite first (recovery), then buffer for Sheets.
+
+        ANSI escapes are stripped at the boundary (M10): Sheets cells hold
+        plain text; the sidebar renders what it receives as-is.
+        """
+        text = strip_ansi(text)
         seq = self.event_repo.append(
             event_id=f"{self.cfg.host.id}:{int(time.time() * 1000)}:{seq_suffix()}",
             host_id=self.cfg.host.id,
@@ -285,6 +293,74 @@ class AgentCore:
             return
         self.event_repo.mark_synced([r["seq"] for r in rows])
         logger.debug("Flushed %d events to Sheets", len(rows))
+        self.purge_old_events()
+
+    def purge_old_events(self) -> int:
+        """Retention policy (M10): drop synced events older than N days from
+        SQLite and remove their rows from the OUTPUT sheet.
+
+        Sheet rows are found by scanning event_id (column A) — OUTPUT is the
+        fastest-growing sheet and must not grow unbounded. Runs at most once
+        per process lifetime per day; cheap when there is nothing to purge.
+        """
+        days = self.cfg.agent.output_retention_days
+        if days <= 0:
+            return 0
+        now = time.monotonic()
+        if now - self._last_purge < 86400:
+            return 0
+        self._last_purge = now
+
+        removed = self.event_repo.purge_older_than(days)
+        if removed:
+            logger.info("Purged %d synced events older than %d days", removed, days)
+        self._purge_output_sheet(days)
+        return removed
+
+    def _purge_output_sheet(self, days: int) -> None:
+        """Delete OUTPUT sheet rows older than the retention window."""
+        cutoff = datetime.now(UTC).timestamp() - days * 86400
+        cutoff_iso = datetime.fromtimestamp(cutoff, tz=UTC).isoformat()
+        try:
+            rows = self.sheets.read_sheet("OUTPUT")
+        except Exception as exc:
+            logger.debug("OUTPUT sheet scan for purge failed: %s", exc)
+            return
+        stale_rows: list[int] = []
+        for idx, row in enumerate(rows[1:], start=2):  # row 1 = header
+            ts = row[6] if len(row) > 6 else ""
+            try:
+                ts_dt = datetime.fromisoformat(ts)
+            except (ValueError, TypeError):
+                continue
+            if ts_dt.tzinfo is None:
+                ts_dt = ts_dt.replace(tzinfo=UTC)
+            if ts_dt.timestamp() < cutoff:
+                stale_rows.append(idx)
+        if not stale_rows:
+            return
+        # Clear in contiguous blocks to keep batchUpdate requests small.
+        # `None` sentinel flushes the final block after the loop.
+        block_start = stale_rows[0]
+        prev = stale_rows[0]
+        for r in [*stale_rows[1:], None]:
+            if r is not None and r == prev + 1:
+                prev = r
+                continue
+            self.sheets.batch_update(
+                [
+                    {
+                        "range": f"OUTPUT!A{block_start}:H{prev}",
+                        "values": [[""] * 8 for _ in range(prev - block_start + 1)],
+                    }
+                ]
+            )
+            block_start, prev = (r, r) if r is not None else (0, 0)
+        logger.info(
+            "Cleared %d stale OUTPUT sheet rows (older than %s)",
+            len(stale_rows),
+            cutoff_iso[:10],
+        )
 
     # --- heartbeat / registry ------------------------------------------------------
 
