@@ -47,6 +47,23 @@ class ClaudeConfig(BaseModel):
     startup_timeout_seconds: float = Field(default=15.0, ge=2.0)
 
 
+class CodexConfig(BaseModel):
+    """Codex provider adapter settings (M07 — codex app-server JSON-RPC)."""
+
+    enabled: bool = True
+    # Empty = auto-detect (npm global install shim, then PATH).
+    exe: str = ""
+    # thread/start approvalPolicy: "never" (unattended) | "on-request" (ask us
+    # mid-turn, wired to the M11 approval workflow) | "untrusted".
+    approval_policy: str = "never"
+    # thread/start sandbox: "read-only" | "workspace-write" | "danger-full-access".
+    sandbox: str = "workspace-write"
+    model: str = ""
+    startup_timeout_seconds: float = Field(default=20.0, ge=2.0)
+    # How long a mid-turn provider approval may stay unanswered before auto-deny.
+    approval_timeout_seconds: float = Field(default=300.0, ge=5.0)
+
+
 class AgentConfig(BaseModel):
     command_ttl_seconds: int = Field(default=300, ge=10)
     max_sessions: int = Field(default=10, ge=1)
@@ -56,7 +73,12 @@ class AgentConfig(BaseModel):
     # When non-empty, session working dirs must live under one of these roots
     # (whitelist hardening, E2E-15). Empty = accept any absolute path.
     project_root_dirs: list[str] = Field(default_factory=list)
+    # M11: commands that must wait for an explicit APPROVE/DENY before running.
+    approve_actions: list[str] = Field(default_factory=list)
+    approval_timeout_seconds: int = Field(default=600, ge=10)
+    approval_poll_interval_seconds: int = Field(default=5, ge=1)
     claude: ClaudeConfig = Field(default_factory=ClaudeConfig)
+    codex: CodexConfig = Field(default_factory=CodexConfig)
 
 
 class AppConfig(BaseModel):

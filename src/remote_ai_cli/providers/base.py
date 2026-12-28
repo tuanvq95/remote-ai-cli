@@ -21,6 +21,8 @@ class ProviderStatus(StrEnum):
     CREATING = "CREATING"
     IDLE = "IDLE"  # provider process alive, no turn running
     RUNNING = "RUNNING"  # a turn is executing
+    # M11: a turn is executing but blocked on an approval decision.
+    PENDING_APPROVAL = "PENDING_APPROVAL"
     ERROR = "ERROR"
     CLOSED = "CLOSED"
 
@@ -30,6 +32,7 @@ class ProviderEvent:
     """Structured event extracted from provider output.
 
     kind: "text" (assistant text) | "system" | "result" (turn finished) | "log"
+          | "approval_request" (M11: provider asks permission to run something)
     """
 
     kind: str
@@ -37,6 +40,12 @@ class ProviderEvent:
     is_result: bool = False
     is_error: bool = False
     provider_session_id: str | None = None
+    # M11 approval workflow: set when kind == "approval_request".
+    approval_id: str | None = None
+    # "command" | "file_change" | "permissions" | "user_input" — what needs approval.
+    approval_kind: str = ""
+    # Machine-readable payload the manager must answer with resolve_approval().
+    approval_payload: dict[str, object] | None = None
 
 
 @dataclass
@@ -80,6 +89,19 @@ class SessionProvider(Protocol):
         callback: EventCallback,
     ) -> None:
         """Register the output callback for this session."""
+        ...
+
+    def resolve_approval(
+        self,
+        session: ProviderSession,
+        approval_id: str,
+        approve: bool,
+    ) -> None:
+        """Answer a pending provider approval request (M11).
+
+        Providers that do not gate on approvals ignore this (default no-op
+        pattern); Claude runs headless with a permission mode instead.
+        """
         ...
 
 
