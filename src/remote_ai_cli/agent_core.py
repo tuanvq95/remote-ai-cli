@@ -1,24 +1,31 @@
-"""Agent Core (M04): orchestration loop over SQLite + Sheets.
+"""Agent Core (M04 + M06/M08): orchestration loop over SQLite + Sheets.
 
 Pipeline per command:
   Sheets COMMANDS (PENDING) -> upsert into SQLite (idempotent by command_id)
   -> claim in SQLite (single winner) -> write CLAIMED back to sheet
-  -> validate (project whitelist) -> execute (stub) -> DONE/FAILED both stores
+  -> validate (project whitelist) -> dispatch to SessionManager (Sprint 4)
+  -> DONE/FAILED both stores
+
+Action dispatch (M08):
+  CREATE_SESSION / SEND_PROMPT / INTERRUPT / TERMINATE / CLOSE_SESSION / PING
+  All session-bound actions carry a session_id; CREATE_SESSION carries
+  {provider, project_id, title?, cwd?} in its payload.
 
 Recovery invariants:
-- A command stuck in CLAIMED from a previous run is reset to PENDING on boot
-  only if it never reached a provider (Sprint 4+). For now, boot resets all
-  CLAIMED -> FAILED("agent restarted") so prompts never silently re-run (M12).
+- Boot resets all CLAIMED -> FAILED("agent restarted") so prompts never
+  silently re-run (M12), and provider sessions are reconciled to ERROR.
 - Output events go to the events table first (synced=0), then flush to Sheets.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import sqlite3
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
+from typing import Any
 
 from remote_ai_cli.command_reader import CommandReader
 from remote_ai_cli.config import AppConfig
@@ -31,6 +38,7 @@ from remote_ai_cli.repositories import (
     EventRepository,
     SessionRepository,
 )
+from remote_ai_cli.session_manager import SessionError, SessionManager
 from remote_ai_cli.sheets_client import SheetsClient
 from remote_ai_cli.sheets_schema import HOSTS_COLUMNS
 
@@ -59,11 +67,15 @@ class AgentCore:
         self._stop = False
         # Injectable sink for unit tests; production uses OutputWriter.
         self._sink: _OutputSink | None = None
+        # Session manager (M08) — injected so tests can use a fake provider.
+        self.manager: SessionManager | None = None
 
     # --- lifecycle -----------------------------------------------------------
 
     def run(self) -> None:
         self._reconcile_boot()
+        if self.manager is not None:
+            self.manager.reconcile_boot()
         self.register_host()
         logger.info("AgentCore running: host=%s", self.cfg.host.id)
 
@@ -85,6 +97,11 @@ class AgentCore:
 
     def stop(self) -> None:
         self._stop = True
+        if self.manager is not None:
+            try:
+                self.manager.close_all()
+            except Exception as exc:
+                logger.warning("Closing sessions on shutdown failed: %s", exc)
 
     # --- boot recovery -------------------------------------------------------
 
@@ -153,6 +170,15 @@ class AgentCore:
 
     def _validate(self, row: sqlite3.Row) -> None:
         """Security gate (early M11): project whitelist before any execution."""
+        action = row["action"].upper()
+
+        if action == "CREATE_SESSION":
+            # New session: the project arrives in the payload, whitelist here.
+            project_id = str(_parse_payload(row["payload"]).get("project_id", ""))
+            if not self.session_repo.is_project_allowed(project_id):
+                raise PermissionError(f"Project {project_id} not whitelisted (E2E-15)")
+            return
+
         session_id = row["session_id"]
         if not session_id:
             return  # host-level commands have no project
@@ -163,12 +189,59 @@ class AgentCore:
             raise PermissionError(f"Project {sess['project_id']} not whitelisted (E2E-15)")
 
     def _execute(self, row: sqlite3.Row) -> None:
-        """Sprint 2 stub — replaced by SessionManager dispatch in Sprint 4."""
-        self.emit_event(
-            row["session_id"],
-            "system",
-            f"[echo] {row['action']} acknowledged",
+        """Dispatch one command to the Session Manager (Sprint 4 / M08)."""
+        action = row["action"].upper()
+        payload: dict[str, Any] = _parse_payload(row["payload"])
+        session_id = row["session_id"]
+
+        if action == "PING":
+            self.emit_event(session_id, "system", "[agent] pong")
+            return
+
+        manager = self.manager
+        if manager is None:
+            raise RuntimeError("SessionManager not configured — cannot run " + action)
+
+        try:
+            if action == "CREATE_SESSION":
+                self._handle_create_session(manager, payload)
+            elif action == "SEND_PROMPT":
+                self._require_session(session_id)
+                manager.send_prompt(session_id, str(payload.get("prompt", "")))
+            elif action == "INTERRUPT":
+                self._require_session(session_id)
+                manager.interrupt(session_id)
+            elif action in ("TERMINATE", "CLOSE_SESSION"):
+                if not session_id:
+                    raise SessionError("TERMINATE/CLOSE_SESSION requires a session_id")
+                manager.terminate(session_id)
+            else:
+                raise SessionError(f"Unknown action {action!r}")
+        except SessionError:
+            raise
+        except Exception as exc:
+            raise RuntimeError(f"{action} failed: {exc}") from exc
+
+    def _handle_create_session(self, manager: SessionManager, payload: dict[str, Any]) -> None:
+        project_id = str(payload.get("project_id", ""))
+        provider = str(payload.get("provider", "claude"))
+        title = str(payload.get("title", ""))
+        session_id = manager.create(
+            project_id=project_id,
+            provider=provider,
+            title=title,
+            payload=payload,
         )
+        # Echo back so machine B learns the agent-generated session id.
+        self.emit_event(
+            session_id,
+            "system",
+            f"[agent] session created: {session_id} (provider={provider})",
+        )
+
+    def _require_session(self, session_id: str) -> None:
+        if not session_id:
+            raise SessionError("This action requires a session_id")
 
     # --- output loop ------------------------------------------------------------
 
@@ -288,6 +361,20 @@ class AgentCore:
 
 
 _seq_counter = 0
+
+
+def _parse_payload(raw: object) -> dict[str, Any]:
+    """commands.payload is a JSON string in SQLite; tolerate junk defensively."""
+    if not raw:
+        return {}
+    if isinstance(raw, dict):
+        return dict(raw)
+    try:
+        parsed = json.loads(str(raw))
+    except (ValueError, TypeError):
+        logger.warning("Command payload is not valid JSON — treating as empty")
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
 
 
 def seq_suffix() -> int:

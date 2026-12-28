@@ -1,7 +1,8 @@
-"""Agent entry point: wiring for AgentCore (M04).
+"""Agent entry point: wiring for AgentCore (M04) + SessionManager (M06/M08).
 
-Composition root: config -> logging -> SQLite -> Sheets -> loops.
-Business logic lives in agent_core.AgentCore; this file only assembles it.
+Composition root: config -> logging -> SQLite -> Sheets -> providers -> loops.
+Business logic lives in agent_core.AgentCore / session_manager.SessionManager;
+this file only assembles it.
 """
 
 from __future__ import annotations
@@ -11,13 +12,31 @@ import signal
 
 from remote_ai_cli.agent_core import AgentCore
 from remote_ai_cli.command_reader import CommandReader
-from remote_ai_cli.config import PROJECT_ROOT, load_config
+from remote_ai_cli.config import PROJECT_ROOT, AppConfig, load_config
 from remote_ai_cli.db import Database
 from remote_ai_cli.logging_setup import setup_logging
 from remote_ai_cli.output_writer import OutputWriter
+from remote_ai_cli.providers.base import SessionProvider
+from remote_ai_cli.session_manager import SessionManager
 from remote_ai_cli.sheets_client import SheetsClient
 
 logger = logging.getLogger(__name__)
+
+
+def build_providers(cfg: AppConfig) -> dict[str, SessionProvider]:
+    """Instantiate enabled provider adapters (M06: claude; M07: codex later)."""
+    providers: dict[str, SessionProvider] = {}
+    cc = cfg.agent.claude
+    if cc.enabled:
+        from remote_ai_cli.providers.claude_provider import ClaudeProvider
+
+        providers["claude"] = ClaudeProvider(
+            claude_exe=cc.exe or None,
+            permission_mode=cc.permission_mode,
+            allowed_tools=cc.allowed_tools,
+            startup_timeout=cc.startup_timeout_seconds,
+        )
+    return providers
 
 
 def main() -> None:
@@ -49,6 +68,15 @@ def main() -> None:
         command_reader=commands,
         output=output,
     )
+    # Session events flow through AgentCore.emit_event (SQLite first, then batch).
+    manager = SessionManager(
+        cfg=cfg,
+        db=db,
+        providers=build_providers(cfg),
+        on_event=core.emit_event,
+        max_sessions=cfg.agent.max_sessions,
+    )
+    core.manager = manager
 
     stop = False
 
