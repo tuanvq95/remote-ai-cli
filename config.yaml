@@ -1,0 +1,30 @@
+# Remote AI Controller – Agent configuration
+# Secrets (credentials path, spreadsheet id) come from .env, NOT this file.
+
+host:
+  # Unique id for this machine A. Change per deployment.
+  id: host-a1
+  name: dev-machine
+  heartbeat_interval_seconds: 30
+
+polling:
+  # Command poll interval. TODO(spike T2.9): confirm against Sheets API quota.
+  command_interval_seconds: 5
+  # Output flush interval — batch writes go out at this cadence.
+  output_flush_interval_seconds: 10
+  # Max output rows appended per flush (Sheets cell limit ~50k chars each).
+  max_rows_per_flush: 50
+  # Max characters per OUTPUT payload cell.
+  max_chunk_chars: 8000
+
+logging:
+  level: INFO
+  # Directory for rotating log files. Relative to project root.
+  dir: logs
+  file: agent.log
+  max_bytes: 5242880   # 5 MB
+  backup_count: 5
+
+agent:
+  # Command must be claimed before execution; expired pending commands are skipped.
+  command_ttl_seconds: 300
