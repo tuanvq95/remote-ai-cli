@@ -38,6 +38,15 @@ agent:
   #   - D:\_Project
   project_root_dirs: []
 
+  # M11: commands that must wait for an explicit APPROVE/DENY command before
+  # executing. Empty = none (whitelist + TTL already gate everything else).
+  # e.g. [TERMINATE] — approval row appears in APPROVALS sheet; machine B
+  # answers with APPROVE/DENY (or edits the APPROVALS sheet directly).
+  approve_actions: []
+  # Command-level approval TTL: PENDING approvals older than this are TIMEOUT.
+  approval_timeout_seconds: 600
+  approval_poll_interval_seconds: 5
+
   # M06: Claude Code adapter (headless stream-json mode — see spike report).
   claude:
     enabled: true
@@ -49,3 +58,19 @@ agent:
     # e.g. [Read, Grep, Bash] — empty = CLI default (full tool set).
     allowed_tools: []
     startup_timeout_seconds: 15
+
+  # M07: Codex adapter (codex app-server JSON-RPC — see spikes/s6 report).
+  codex:
+    enabled: true
+    # Empty = auto-detect (%APPDATA%\npm\codex.cmd, then PATH).
+    exe: ""
+    # "never" = unattended (no mid-turn prompts). "on-request" = codex asks
+    # approval mid-turn; those requests surface as APPROVALS rows and are
+    # answered with the APPROVE/DENY actions (M11 workflow).
+    approval_policy: never
+    # "read-only" | "workspace-write" | "danger-full-access"
+    sandbox: workspace-write
+    # Empty = CLI default model.
+    model: ""
+    startup_timeout_seconds: 20
+    approval_timeout_seconds: 300

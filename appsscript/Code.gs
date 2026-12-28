@@ -175,3 +175,38 @@ function sidebarTerminate(hostId, sessionId) {
 function sidebarPing(hostId) {
   return enqueueCommand(hostId, 'PING', '{}', '');
 }
+
+// ---------------------------------------------------------------------------
+// M11 approval workflow (Sprint 6)
+// ---------------------------------------------------------------------------
+
+/** Pending approvals for the dashboard (PENDING only, newest first). */
+function getPendingApprovals() {
+  return readTable_('APPROVALS')
+    .filter(function (a) { return a.status === 'PENDING'; })
+    .reverse();
+}
+
+/** Sidebar action: approve a pending approval (command-level or provider-level). */
+function sidebarApprove(hostId, approvalId, sessionId, providerApprovalId) {
+  if (!approvalId) throw new Error('Thiếu approval_id');
+  var payload = JSON.stringify({
+    approval_id: approvalId,
+    session_id: sessionId || '',
+    provider_approval_id: providerApprovalId || '',
+    decided_by: Session.getActiveUser().getEmail() || 'sidebar'
+  });
+  return enqueueCommand(hostId, 'APPROVE', payload, sessionId || '');
+}
+
+/** Sidebar action: deny a pending approval. */
+function sidebarDeny(hostId, approvalId, sessionId, providerApprovalId) {
+  if (!approvalId) throw new Error('Thiếu approval_id');
+  var payload = JSON.stringify({
+    approval_id: approvalId,
+    session_id: sessionId || '',
+    provider_approval_id: providerApprovalId || '',
+    decided_by: Session.getActiveUser().getEmail() || 'sidebar'
+  });
+  return enqueueCommand(hostId, 'DENY', payload, sessionId || '');
+}

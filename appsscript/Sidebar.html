@@ -110,6 +110,11 @@
     .b-error { background: rgba(229,72,77,0.15); color: var(--danger); }
     .b-creating { background: rgba(217,119,6,0.15); color: var(--warn); }
     .b-closed { background: rgba(102,112,138,0.15); color: var(--muted); }
+    .b-pending_approval { background: rgba(217,119,6,0.22); color: var(--warn); }
+    .b-approved { background: rgba(47,158,110,0.15); color: var(--ok); }
+    .b-denied { background: rgba(229,72,77,0.15); color: var(--danger); }
+    .b-timeout { background: rgba(102,112,138,0.15); color: var(--muted); }
+    .b-pending { background: rgba(217,119,6,0.15); color: var(--warn); }
 
     #output {
       background: rgba(10, 12, 18, 0.92);
@@ -169,6 +174,7 @@
       <select id="projectSel" class="grow"></select>
       <select id="providerSel" style="width:110px">
         <option value="claude">Claude</option>
+        <option value="codex">Codex</option>
       </select>
     </div>
     <div class="row">
@@ -202,6 +208,11 @@
     <div id="output"><span class="muted">Select a session to view output.</span></div>
   </div>
 
+  <div class="card hidden" id="approvalCard">
+    <h2>⏳ Approvals</h2>
+    <div id="approvalList" class="muted">—</div>
+  </div>
+
   <div class="card">
     <h2>Recent commands</h2>
     <div id="cmdList" class="muted">—</div>
@@ -217,6 +228,7 @@
     let outputSession = null;  // session id output cursor belongs to
     let pollTimer = null;
     let outputTimer = null;
+    let approvalTimer = null;
 
     function toast(msg, isErr) {
       const t = $('toast');
@@ -244,9 +256,12 @@
     }
 
     function badge(status) {
-      const s = (status || '').toLowerCase();
+      const s = (status || '').toLowerCase().replace(/ /g, '_');
       const cls = { idle: 'b-idle', running: 'b-running', error: 'b-error',
-                    creating: 'b-creating', closed: 'b-closed' }[s] || 'b-closed';
+                    creating: 'b-creating', closed: 'b-closed',
+                    pending_approval: 'b-pending_approval',
+                    pending: 'b-pending', approved: 'b-approved',
+                    denied: 'b-denied', timeout: 'b-timeout' }[s] || 'b-closed';
       return '<span class="badge ' + cls + '">' + esc(status || '?') + '</span>';
     }
 
@@ -398,11 +413,50 @@
 
     $('promptInput').addEventListener('input', updateButtons);
 
+    // --- approvals (M11) ------------------------------------------------------
+    function refreshApprovals() {
+      run('getPendingApprovals', [], (list, err) => {
+        if (err || !list) return;
+        const card = $('approvalCard');
+        if (!list.length) { card.classList.add('hidden'); return; }
+        card.classList.remove('hidden');
+        $('approvalList').innerHTML = list.map((a) =>
+          '<div class="cmd-item">' +
+          '<div class="row between"><span class="mono"><b>' + esc(a.action) + '</b>' +
+          (a.session_id ? ' → ' + esc(String(a.session_id).slice(0, 8)) : '') + '</span>' +
+          badge(a.status) + '</div>' +
+          (a.detail ? '<div class="muted">' + esc(a.detail) + '</div>' : '') +
+          '<div class="row" style="margin-top:6px;gap:6px">' +
+          '<button class="small grow" data-approve="' + esc(a.approval_id) + '">Approve</button>' +
+          '<button class="small danger grow" data-deny="' + esc(a.approval_id) + '">Deny</button>' +
+          '</div></div>'
+        ).join('');
+        $('approvalList').querySelectorAll('[data-approve]').forEach((btn) => {
+          btn.onclick = () => decideApproval('sidebarApprove', btn.getAttribute('data-approve'));
+        });
+        $('approvalList').querySelectorAll('[data-deny]').forEach((btn) => {
+          btn.onclick = () => decideApproval('sidebarDeny', btn.getAttribute('data-deny'));
+        });
+      });
+    }
+
+    function decideApproval(fnName, approvalId) {
+      const host = state && state.host;
+      if (!host || !host.host_id) return toast('Chưa có host đăng ký', true);
+      const pending = (state && state.approvals || []).find((a) => a.approval_id === approvalId);
+      const sessionId = pending && pending.session_id ? pending.session_id : '';
+      run(fnName, [host.host_id, approvalId, sessionId, ''], (cid, err) => {
+        if (!err) { toast('Đã gửi ' + (fnName === 'sidebarApprove' ? 'APPROVE' : 'DENY')); refreshApprovals(); }
+      });
+    }
+
     // --- polling ------------------------------------------------------------
     function startPolling() {
       refreshDashboard();
+      refreshApprovals();
       pollTimer = setInterval(refreshDashboard, 5000);
       outputTimer = setInterval(() => fetchOutput(false), 2500);
+      approvalTimer = setInterval(refreshApprovals, 5000);
     }
     startPolling();
   </script>
