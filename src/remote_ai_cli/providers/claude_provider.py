@@ -143,6 +143,10 @@ class ClaudeProvider:
         if proc is not None:
             proc.set_callback(callback)
 
+    def resolve_approval(self, session: ProviderSession, approval_id: str, approve: bool) -> None:
+        """Claude headless does not gate on approvals — permission_mode decides.
+        Kept as an explicit no-op so the SessionProvider contract is uniform."""
+
     # --- internals ---------------------------------------------------------------
 
     def _build_args(self, resume: str | None) -> list[str]:
