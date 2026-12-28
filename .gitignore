@@ -1,0 +1,40 @@
+# Credentials & secrets
+.env
+*.json.bak
+credentials/
+service-account*.json
+client_secret*.json
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+coverage/
+.coverage
+htmlcov/
+
+# Runtime data
+data/
+*.sqlite
+*.sqlite3
+*.db
+logs/
+*.log
+
+# IDE / OS
+.idea/
+.vscode/
+*.swp
+Thumbs.db
+.DS_Store
+
+# Local task notes (keep sprint plan tracked, ignore scratch)
+.claude/.task/scratch/
