@@ -294,3 +294,277 @@ class _CodexServer:
                     self._proc.kill()
 
     # --- JSON-RPC plumbing ----------------------------------------------------
+
+    def _new_id(self) -> int:
+        with self._id_lock:
+            self._next_id += 1
+            return self._next_id
+
+    def _send(self, message: dict[str, Any]) -> None:
+        if self._proc is None or self._proc.stdin is None:
+            raise RuntimeError("codex app-server not started")
+        data = (json.dumps(message) + "\n").encode("utf-8")
+        with self._writer_lock:
+            self._proc.stdin.write(data)
+            self._proc.stdin.flush()
+
+    def request(self, method: str, params: dict[str, Any], timeout: float = 30.0) -> dict[str, Any]:
+        req_id = self._new_id()
+        pending = _PendingRequest(method=method)
+        with self._pending_lock:
+            self._pending[req_id] = pending
+        self._send({"id": req_id, "method": method, "params": params})
+        if not pending.response.wait(timeout):
+            with self._pending_lock:
+                self._pending.pop(req_id, None)
+            raise TimeoutError(f"codex {method} timed out after {timeout}s")
+        if pending.error:
+            raise RuntimeError(f"codex {method} failed: {pending.error}")
+        return pending.result or {}
+
+    def request_async(self, method: str, params: dict[str, Any]) -> None:
+        """Send a request without waiting (turn/start, turn/interrupt)."""
+        self._send({"id": self._new_id(), "method": method, "params": params})
+
+    def respond(self, jsonrpc_id: str, result: dict[str, Any]) -> None:
+        """Answer a server->client approval request."""
+        try:
+            self._send({"id": jsonrpc_id, "result": result})
+        except Exception as exc:
+            logger.warning("codex approval response failed: %s", exc)
+
+    # --- session registry ------------------------------------------------------
+
+    def attach(self, session_id: str, handle: ProviderSession) -> None:
+        with self._sessions_lock:
+            self._sessions[session_id] = _SessionEntry(handle=handle)
+
+    def detach(self, session_id: str) -> None:
+        with self._sessions_lock:
+            self._sessions.pop(session_id, None)
+
+    def set_callback(self, session_id: str, callback: EventCallback) -> None:
+        with self._sessions_lock:
+            entry = self._sessions.get(session_id)
+            if entry is not None:
+                entry.callback = callback
+
+    # --- turn tracking ----------------------------------------------------------
+
+    def set_current_turn(self, thread_id: str, turn_id: str) -> None:
+        with self._turns_lock:
+            self._turns[thread_id] = turn_id
+
+    def clear_current_turn(self, thread_id: str) -> None:
+        with self._turns_lock:
+            self._turns.pop(thread_id, None)
+
+    def current_turn_id(self, thread_id: str) -> str:
+        with self._turns_lock:
+            return self._turns.get(thread_id, "")
+
+    # --- reader -----------------------------------------------------------------
+
+    def _run(self) -> None:
+        assert self._proc is not None and self._proc.stdout is not None
+        read1 = getattr(self._proc.stdout, "read1", None) or self._proc.stdout.read
+        buf = b""
+        try:
+            while True:
+                chunk = read1(65536)
+                if not chunk:
+                    break
+                buf += chunk
+                while b"\n" in buf:
+                    line, buf = buf.split(b"\n", 1)
+                    text = line.decode("utf-8", "replace").strip()
+                    if not text:
+                        continue
+                    try:
+                        msg = json.loads(text)
+                    except json.JSONDecodeError:
+                        continue
+                    self._dispatch(msg)
+        except Exception as exc:
+            self.exit_reason = f"reader error: {exc}"
+            logger.warning("codex reader error: %s", exc)
+        finally:
+            self.ready.clear()
+            code = self._proc.poll() if self._proc else None
+            self.exit_reason = self.exit_reason or f"codex app-server exited (code={code})"
+            with self._pending_lock:
+                for pending in self._pending.values():
+                    pending.error = self.exit_reason
+                    pending.response.set()
+                self._pending.clear()
+
+    def _dispatch(self, msg: dict[str, Any]) -> None:
+        if "id" in msg and ("result" in msg or "error" in msg):
+            self._handle_response(msg)
+        elif "method" in msg and "id" in msg:
+            self._handle_server_request(msg)
+        elif "method" in msg:
+            self._handle_notification(msg)
+
+    def _handle_response(self, msg: dict[str, Any]) -> None:
+        req_id = msg.get("id")
+        if req_id is None:
+            return
+        with self._pending_lock:
+            pending = self._pending.pop(req_id, None)
+        if pending is None:
+            return
+        if "error" in msg:
+            err = msg["error"] or {}
+            pending.error = str(err.get("message") or err)
+        else:
+            pending.result = msg.get("result") or {}
+            if pending.method == "initialize":
+                self.ready.set()
+        pending.response.set()
+
+    def _handle_server_request(self, msg: dict[str, Any]) -> None:
+        """Server asks us something (approvals). Wire to M11 via callback."""
+        method = msg.get("method", "")
+        req_id = msg["id"]
+        params = msg.get("params") or {}
+        if method not in APPROVAL_METHODS:
+            # Unknown server request — empty result unblocks the server.
+            self._send({"id": req_id, "result": {}})
+            return
+        session_id = str(params.get("threadId") or "")
+        entry = self._entry_for_thread(session_id)
+        if entry is None:
+            self.respond(str(req_id), {"decision": "decline"})
+            return
+        handle = entry.handle
+        handle.status = ProviderStatus.PENDING_APPROVAL
+        command = str(params.get("command") or params.get("reason") or method)
+        self._invoke(
+            entry,
+            ProviderEvent(
+                kind="approval_request",
+                text=f"[approval] {APPROVAL_METHODS[method]}: {command[:500]}",
+                approval_id=str(req_id),
+                approval_kind=APPROVAL_METHODS[method],
+                approval_payload={k: v for k, v in params.items()},
+            ),
+        )
+
+    def _entry_for_thread(self, thread_id: str) -> _SessionEntry | None:
+        with self._sessions_lock:
+            for entry in self._sessions.values():
+                if entry.handle.provider_session_id == thread_id:
+                    return entry
+        return None
+
+    def _handle_notification(self, msg: dict[str, Any]) -> None:
+        params = msg.get("params") or {}
+        session_id = str(params.get("threadId") or "")
+        with self._sessions_lock:
+            entries = [
+                entry
+                for entry in self._sessions.values()
+                if not session_id or entry.handle.provider_session_id == session_id
+            ]
+        for entry in entries:
+            try:
+                self._process_notification(entry, msg)
+            except Exception:
+                logger.exception("codex notification failed")
+
+    def _process_notification(self, entry: _SessionEntry, msg: dict[str, Any]) -> None:
+        handle = entry.handle
+        method = msg.get("method", "")
+        params = msg.get("params") or {}
+
+        if method == "thread/status/changed":
+            handle.status = self._map_thread_status(params.get("status"))
+        elif method == "turn/started":
+            handle.status = ProviderStatus.RUNNING
+            turn = params.get("turn") or {}
+            if turn.get("id") and handle.provider_session_id:
+                self.set_current_turn(handle.provider_session_id, str(turn["id"]))
+        elif method == "item/agentMessage/delta":
+            delta = str(params.get("delta") or "")
+            if delta:
+                handle.status = ProviderStatus.RUNNING
+                self._invoke(entry, ProviderEvent(kind="text", text=delta))
+        elif method == "item/completed":
+            self._handle_item_completed(entry, params.get("item") or {})
+        elif method == "turn/completed":
+            turn = params.get("turn") or {}
+            status = turn.get("status", "")
+            is_error = status == "failed"
+            text = ""
+            err = turn.get("error")
+            if isinstance(err, dict):
+                text = str(err.get("message") or "")
+            if status == "interrupted":
+                text = text or "[turn interrupted]"
+            if is_error:
+                handle.status = ProviderStatus.ERROR
+                handle.last_error = text or f"turn {status}"
+            else:
+                handle.status = ProviderStatus.IDLE
+                handle.last_error = ""
+            if handle.provider_session_id:
+                self.clear_current_turn(handle.provider_session_id)
+            self._invoke(
+                entry,
+                ProviderEvent(
+                    kind="result",
+                    text=text or f"[turn {status}]",
+                    is_result=True,
+                    is_error=is_error,
+                    provider_session_id=handle.provider_session_id,
+                ),
+            )
+        elif method == "error":
+            err = params.get("error") or {}
+            message = str(err.get("message") or "unknown error")
+            if not params.get("willRetry"):
+                handle.status = ProviderStatus.ERROR
+            self._invoke(entry, ProviderEvent(kind="log", text=f"[codex error] {message}"))
+
+    def _handle_item_completed(self, entry: _SessionEntry, item: dict[str, Any]) -> None:
+        itype = item.get("type", "")
+        if itype == "agentMessage":
+            text = str(item.get("text") or "")
+            if text:
+                self._invoke(entry, ProviderEvent(kind="text", text=text))
+        elif itype == "commandExecution":
+            cmd = str(item.get("command") or "")
+            status = item.get("status", "")
+            exit_code = item.get("exitCode")
+            output = str(item.get("aggregatedOutput") or "")
+            line = f"[codex exec {status}] {cmd}"
+            if exit_code is not None:
+                line += f" (exit {exit_code})"
+            if output:
+                line += "\n" + output[-4000:]
+            self._invoke(entry, ProviderEvent(kind="log", text=line))
+
+    @staticmethod
+    def _map_thread_status(status: Any) -> ProviderStatus:
+        """thread/status/changed status object -> ProviderStatus."""
+        if isinstance(status, dict):
+            t = status.get("type", "")
+            if t == "active":
+                flags = status.get("activeFlags") or []
+                if "waitingOnApproval" in flags:
+                    return ProviderStatus.PENDING_APPROVAL
+                return ProviderStatus.RUNNING
+            if t == "systemError":
+                return ProviderStatus.ERROR
+            # idle / notLoaded -> no turn running
+            return ProviderStatus.IDLE
+        return ProviderStatus.RUNNING
+
+    def _invoke(self, entry: _SessionEntry, event: ProviderEvent) -> None:
+        if entry.callback is None:
+            return
+        try:
+            entry.callback(entry.handle, event)
+        except Exception:
+            logger.exception("codex event callback failed")
