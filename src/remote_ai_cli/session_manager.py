@@ -41,6 +41,7 @@ logger = logging.getLogger(__name__)
 ST_CREATING = "CREATING"
 ST_IDLE = "IDLE"
 ST_RUNNING = "RUNNING"
+ST_PENDING_APPROVAL = "PENDING_APPROVAL"
 ST_ERROR = "ERROR"
 ST_CLOSED = "CLOSED"
 
@@ -48,6 +49,7 @@ _STATUS_MAP: dict[ProviderStatus, str] = {
     ProviderStatus.CREATING: ST_CREATING,
     ProviderStatus.IDLE: ST_IDLE,
     ProviderStatus.RUNNING: ST_RUNNING,
+    ProviderStatus.PENDING_APPROVAL: ST_PENDING_APPROVAL,
     ProviderStatus.ERROR: ST_ERROR,
     ProviderStatus.CLOSED: ST_CLOSED,
 }
@@ -114,6 +116,15 @@ class SessionManager:
         handle = self.providers[provider].start(session_id, cwd)
         self.providers[provider].on_event(handle, self._make_callback(session_id))
         self._handles[session_id] = handle
+        # Codex assigns the thread id synchronously at start (M07): persist now
+        # so a crash before the first event does not lose the resume id (M12).
+        if handle.provider_session_id:
+            self.db.execute(
+                "UPDATE sessions SET provider_session_id = ? WHERE session_id = ?",
+                (handle.provider_session_id, session_id),
+            )
+        if handle.status == ProviderStatus.ERROR:
+            self._log(session_id, "system", f"[agent] provider start failed: {handle.last_error}")
         self._sync_status(session_id, handle.status)
         self._log(session_id, "system", f"[agent] session {session_id} created ({provider})")
         return session_id
@@ -129,6 +140,26 @@ class SessionManager:
         handle = self._live_handle(session_id)
         self.providers[handle.provider].interrupt(handle)
         self._log(session_id, "system", "[agent] interrupt requested")
+
+    def approve(self, session_id: str, approval_id: str, decision: str) -> None:
+        """Answer a pending provider approval (M11 approval workflow).
+
+        decision: "approve" | "deny" — mapped to the provider's vocabulary.
+        """
+        handle = self._live_handle(session_id)
+        approve = decision.strip().lower() in ("approve", "approved", "accept", "yes", "true")
+        if decision.strip().lower() not in ("approve", "approved", "accept", "yes", "true"):
+            # anything else (deny/denied/reject/no/false) counts as deny
+            approve = False
+        resolver = getattr(self.providers[handle.provider], "resolve_approval", None)
+        if resolver is None:
+            raise SessionError(f"Provider {handle.provider!r} does not support approvals")
+        resolver(handle, approval_id, approve)
+        self._log(
+            session_id,
+            "system",
+            f"[agent] approval {approval_id} -> {'APPROVED' if approve else 'DENIED'}",
+        )
 
     def terminate(self, session_id: str) -> None:
         handle = self._handles.pop(session_id, None)
@@ -178,18 +209,31 @@ class SessionManager:
 
     def _make_callback(self, session_id: str) -> EventCallback:
         def cb(handle: ProviderSession, event: ProviderEvent) -> None:
+            if event.kind == "approval_request":
+                # M11: surface the approval request + flip session status.
+                self._on_event_compat(session_id, "system", event.text)
+                self._sync_status(session_id, ProviderStatus.PENDING_APPROVAL)
+                return
             if event.kind in ("text", "result", "system", "log"):
                 stream = "stdout" if event.kind == "text" else "system"
                 self._on_event_compat(session_id, stream, event.text)
-            if event.is_result or handle.status == ProviderStatus.RUNNING:
+            if event.is_result or handle.status in (
+                ProviderStatus.RUNNING,
+                ProviderStatus.PENDING_APPROVAL,
+            ):
                 self._sync_status(session_id, handle.status)
-            # Provider session id from the first structured event -> persist (M06).
-            if event.provider_session_id:
+            # Provider session id -> persist. Claude only emits it on events,
+            # but codex assigns the thread id at start(); always upsert so
+            # recovery (M12) can resume it.
+            pid = event.provider_session_id or handle.provider_session_id
+            if pid:
                 self.db.execute(
                     """UPDATE sessions SET provider_session_id = ?
-                       WHERE session_id = ? AND (provider_session_id IS NULL
-                                                  OR provider_session_id = '')""",
-                    (event.provider_session_id, session_id),
+                       WHERE session_id = ?
+                         AND (provider_session_id IS NULL
+                              OR provider_session_id = ''
+                              OR provider_session_id != ?)""",
+                    (pid, session_id, pid),
                 )
 
         return cb
