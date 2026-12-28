@@ -297,3 +297,271 @@ Claude Code có thể được điều khiển từ Python Agent.
 - [ ] Implement approval handling.
 - [ ] Implement status synchronization.
 - [ ] Implement provider session persistence.
+
+### Deliverables
+
+Codex có thể được điều khiển từ Python Agent.
+
+### Acceptance Criteria
+
+- Khởi chạy Codex App Server.
+- Tạo thread.
+- Gửi prompt.
+- Nhận event và output.
+- Interrupt turn.
+- Tiếp tục thread.
+- Quản lý nhiều thread độc lập.
+
+---
+
+## M08 – Session Management
+
+**Objective:** Quản lý nhiều Claude/Codex session trên cùng máy A.
+
+### Tasks
+
+- [ ] Implement Session Manager.
+- [ ] Implement Session Registry.
+- [ ] Implement session creation.
+- [ ] Implement session selection.
+- [ ] Implement session status.
+- [ ] Implement session metadata.
+- [ ] Implement session title.
+- [ ] Implement session close.
+- [ ] Implement provider session mapping.
+- [ ] Implement working directory validation.
+- [ ] Implement maximum session limit.
+- [ ] Implement session history.
+
+### Deliverables
+
+Session Manager quản lý được nhiều AI session.
+
+### Acceptance Criteria
+
+- Chạy đồng thời Claude và Codex.
+- Chuyển đổi giữa các session.
+- Không gửi nhầm prompt sang session khác.
+- Đóng một session không ảnh hưởng session còn lại.
+- Session được lưu vào SQLite.
+
+---
+
+## M09 – Google Sheets Sidebar
+
+**Objective:** Xây dựng giao diện điều khiển trên Google Sheets.
+
+### Tasks
+
+- [ ] Implement Apps Script menu.
+- [ ] Implement Sidebar launcher.
+- [ ] Implement Sidebar HTML.
+- [ ] Implement Liquid Glass-inspired UI.
+- [ ] Implement host status.
+- [ ] Implement provider selector.
+- [ ] Implement project selector.
+- [ ] Implement session selector.
+- [ ] Implement create session.
+- [ ] Implement prompt input.
+- [ ] Implement send button.
+- [ ] Implement interrupt button.
+- [ ] Implement terminate button.
+- [ ] Implement session list.
+- [ ] Implement error notifications.
+- [ ] Implement connection indicator.
+
+### Deliverables
+
+Remote control UI hoạt động trong Google Sheets Sidebar.
+
+### Acceptance Criteria
+
+- Mở Sidebar từ Google Sheets.
+- Xem host status.
+- Chọn Claude/Codex.
+- Chọn project.
+- Tạo session.
+- Gửi prompt.
+- Interrupt và terminate session.
+
+---
+
+## M10 – Output Synchronization
+
+**Objective:** Hiển thị terminal output gần thời gian thực.
+
+### Tasks
+
+- [ ] Implement event envelope.
+- [ ] Implement event sequence.
+- [ ] Implement output chunking.
+- [ ] Implement output batching.
+- [ ] Implement SQLite event buffer.
+- [ ] Implement Sheets output synchronization.
+- [ ] Implement incremental output retrieval.
+- [ ] Implement Sidebar output renderer.
+- [ ] Implement auto-scroll.
+- [ ] Implement ANSI formatting support.
+- [ ] Implement output history pagination.
+- [ ] Implement duplicate event detection.
+- [ ] Implement output retention policy.
+
+### Deliverables
+
+Terminal viewer hiển thị output theo thời gian thực gần đúng.
+
+### Acceptance Criteria
+
+- Không phải tải lại toàn bộ output.
+- Không hiển thị event trùng.
+- Không đảo thứ tự sequence.
+- Hỗ trợ stdout và stderr.
+- Không mất event khi Google Sheets tạm thời offline.
+
+---
+
+## M11 – Security and Approval
+
+**Objective:** Bảo vệ máy A khi nhận lệnh từ xa.
+
+### Tasks
+
+- [ ] Implement project whitelist.
+- [ ] Implement command validation.
+- [ ] Implement user authorization.
+- [ ] Implement approval workflow.
+- [ ] Implement sensitive action detection.
+- [ ] Implement provider permission configuration.
+- [ ] Implement credential protection.
+- [ ] Implement audit logging.
+- [ ] Implement session access control.
+- [ ] Implement command expiration.
+- [ ] Implement approval timeout.
+
+### Deliverables
+
+Hệ thống kiểm soát được người dùng và hành động nguy hiểm.
+
+### Acceptance Criteria
+
+- Không chạy project ngoài whitelist.
+- Không thực thi command không hợp lệ.
+- Thao tác cần duyệt phải có approval.
+- Credential không xuất hiện trong Google Sheets.
+- Có lịch sử người thực hiện thao tác.
+
+---
+
+## M12 – Recovery and Reliability
+
+**Objective:** Đảm bảo hệ thống hoạt động ổn định khi gặp sự cố.
+
+### Tasks
+
+- [ ] Implement Google API reconnect.
+- [ ] Implement network recovery.
+- [ ] Implement process crash recovery.
+- [ ] Implement stale command detection.
+- [ ] Implement heartbeat timeout.
+- [ ] Implement SQLite checkpoint recovery.
+- [ ] Implement pending output recovery.
+- [ ] Implement duplicate command prevention.
+- [ ] Implement session state reconciliation.
+- [ ] Implement graceful shutdown.
+- [ ] Implement log rotation.
+
+### Deliverables
+
+Agent có khả năng phục hồi khi mạng hoặc process gặp lỗi.
+
+### Acceptance Criteria
+
+- Mất mạng không làm mất lịch sử.
+- Worker restart không tự chạy lại prompt chưa xác định kết quả.
+- Process crash được phát hiện.
+- Output chưa đồng bộ được gửi lại.
+- Host offline được hiển thị chính xác.
+
+---
+
+## M13 – Windows Deployment
+
+**Objective:** Triển khai Agent trên máy A.
+
+### Tasks
+
+- [ ] Implement installation script.
+- [ ] Implement environment setup.
+- [ ] Implement configuration setup.
+- [ ] Implement credential setup.
+- [ ] Implement Task Scheduler registration.
+- [ ] Implement startup script.
+- [ ] Implement stop script.
+- [ ] Implement health check.
+- [ ] Implement upgrade procedure.
+- [ ] Implement backup procedure.
+
+### Deliverables
+
+Python Agent có thể tự chạy trên máy A mà không cần mở VS Code.
+
+### Acceptance Criteria
+
+- Khởi động cùng Windows.
+- Tự restart khi Agent crash.
+- Có thể kiểm tra trạng thái.
+- Có thể cập nhật phiên bản.
+- Không phụ thuộc terminal thủ công.
+
+---
+
+## M14 – Testing and Documentation
+
+**Objective:** Hoàn thiện kiểm thử và tài liệu.
+
+### Tasks
+
+- [ ] Unit tests.
+- [ ] Google Sheets integration tests.
+- [ ] SQLite integration tests.
+- [ ] Terminal Manager tests.
+- [ ] Claude integration tests.
+- [ ] Codex integration tests.
+- [ ] Multi-session tests.
+- [ ] Network failure tests.
+- [ ] Process crash tests.
+- [ ] Output stress tests.
+- [ ] Security tests.
+- [ ] Installation documentation.
+- [ ] User guide.
+- [ ] Troubleshooting guide.
+
+### Deliverables
+
+Release-ready MVP.
+
+### Acceptance Criteria
+
+- Tất cả chức năng cốt lõi hoạt động.
+- Không gửi nhầm session.
+- Không thực thi trùng command.
+- Có thể vận hành từ máy B.
+- Có tài liệu cài đặt và xử lý lỗi.
+
+---
+
+# 4. Development Priority
+
+## Phase 1 – Communication Foundation
+
+**M01 → M04**
+
+Mục tiêu: Máy A và máy B giao tiếp thành công, Agent hoạt động ổn định.
+
+## Phase 2 – AI Execution
+
+**M05 → M08**
+
+Mục tiêu: Điều khiển Claude và Codex, quản lý nhiều session.
+
+## Phase 3 – Remote Interface
