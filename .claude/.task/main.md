@@ -565,3 +565,103 @@ Mục tiêu: Máy A và máy B giao tiếp thành công, Agent hoạt động �
 Mục tiêu: Điều khiển Claude và Codex, quản lý nhiều session.
 
 ## Phase 3 – Remote Interface
+
+**M09 → M10**
+
+Mục tiêu: Hoàn thiện Google Sheets Sidebar và terminal viewer.
+
+## Phase 4 – Production Readiness
+
+**M11 → M14**
+
+Mục tiêu: Bảo mật, phục hồi, triển khai và kiểm thử.
+
+---
+
+# 5. Critical End-to-End Test Scenarios
+
+| ID | Test Scenario | Expected Result |
+|---|---|---|
+| E2E-01 | Máy A kết nối Google Sheets | Host ONLINE |
+| E2E-02 | Máy B tạo Claude session | Session được tạo |
+| E2E-03 | Máy B tạo Codex session | Session được tạo |
+| E2E-04 | Gửi prompt cho Claude | Claude nhận prompt |
+| E2E-05 | Gửi prompt cho Codex | Codex nhận prompt |
+| E2E-06 | Xem terminal output | Output hiển thị |
+| E2E-07 | Gửi prompt thứ hai | Cùng session |
+| E2E-08 | Interrupt Claude | Claude dừng turn |
+| E2E-09 | Interrupt Codex | Codex dừng turn |
+| E2E-10 | Chạy nhiều session | Không nhầm session |
+| E2E-11 | Mất mạng | Agent giữ trạng thái local |
+| E2E-12 | Khởi động lại Agent | Khôi phục trạng thái |
+| E2E-13 | Output lớn | Không mất event |
+| E2E-14 | Command trùng | Không thực thi hai lần |
+| E2E-15 | Project không hợp lệ | Bị từ chối |
+| E2E-16 | Approval bị từ chối | Hành động không được tiếp tục |
+
+---
+
+# 6. MVP Release Criteria
+
+Phiên bản MVP chỉ được xem là hoàn thành khi đáp ứng toàn bộ điều kiện sau:
+
+- [ ] Google Sheets Sidebar hoạt động.
+- [ ] Máy A kết nối Google Sheets.
+- [ ] Python Agent tự khởi chạy.
+- [ ] Tạo được Claude session.
+- [ ] Tạo được Codex session.
+- [ ] Gửi prompt từ máy B.
+- [ ] Xem output từ máy B.
+- [ ] Gửi prompt tiếp vào đúng session.
+- [ ] Interrupt session.
+- [ ] Terminate session.
+- [ ] Chạy được nhiều session.
+- [ ] Lưu lịch sử vào SQLite.
+- [ ] Đồng bộ output theo batch.
+- [ ] Có heartbeat.
+- [ ] Có reconnect.
+- [ ] Có project whitelist.
+- [ ] Có command idempotency.
+
+---
+
+# 7. Future Enhancements
+
+Các chức năng không thuộc MVP:
+
+- WebSocket transport thay thế Google Sheets polling.
+- Hỗ trợ nhiều máy A.
+- Hỗ trợ nhiều người điều khiển.
+- Thêm OpenCode và các AI CLI khác.
+- Quản lý Git branch.
+- Xem diff code trực tiếp trên Sidebar.
+- Upload/download file.
+- Chạy nhiều task song song.
+- AI session scheduling.
+- Notification khi AI hoàn thành.
+- Dashboard thống kê token và chi phí.
+- Remote file browser.
+- Session sharing.
+
+---
+
+# 8. Final Development Strategy
+
+Thứ tự triển khai bắt buộc:
+
+1. Google Sheets communication.
+2. SQLite persistence.
+3. Python Agent.
+4. Windows Terminal Manager.
+5. Claude Adapter.
+6. Codex Adapter.
+7. Session Manager.
+8. Google Sheets Sidebar.
+9. Output synchronization.
+10. Security and recovery.
+11. Windows deployment.
+12. End-to-end testing.
+
+**Nguyên tắc:** Hoàn thiện và kiểm thử từng milestone trước khi chuyển sang milestone tiếp theo. Không xây dựng giao diện hoàn chỉnh trước khi xác nhận được command queue và terminal manager hoạt động ổn định.
+
+**Mục tiêu cuối cùng:** Có thể điều khiển Claude Code và Codex CLI trên máy A hoàn toàn từ Google Sheets Sidebar ở máy B, không cần thao tác trực tiếp trên máy A.
