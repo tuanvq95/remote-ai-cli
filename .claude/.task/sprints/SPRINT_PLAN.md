@@ -11,7 +11,7 @@
 | S2 | M03 + M04 | SQLite persistence + Agent core (poll/claim/dispatch) | 🔜 |
 | S3 | M05 + Spike PTY/SDK | Terminal Manager + spike Claude Code headless | 🔜 |
 | S4 | M06 + M08 | Claude adapter + Session Manager (multi-session) | ✅ Code done (chưa commit) |
-| S5 | M09 + M10 | Sheets Sidebar UI + Output synchronization | 🔜 |
+| S5 | M09 + M10 | Sheets Sidebar UI + Output synchronization | ✅ Code done (chưa commit) |
 | S6 | M07 + M11 + M12 | Codex adapter + Approval workflow + Recovery | 🔜 |
 | S7 | M13 + M14 | Windows deployment + Testing & docs → MVP | 🔜 |
 
@@ -130,6 +130,42 @@ Làm sớm vì kết quả ảnh hưởng trực tiếp đến verify được S
 
 - Smoke test end-to-end: tạo session thật qua CREATE_SESSION command, gửi prompt, interrupt turn đang chạy (verify adapter với CLI thật, không chỉ fake).
 - Spike con permission-mode khi chạy xa (rủi ro spike #2 — cần prompt thật buộc dùng tool).
+
+## Sprint 5 – M09 + M10 (code side hoàn thành — CHƯA commit)
+
+### M09 – Google Sheets Sidebar
+
+- [x] T9.1–9.3 Apps Script menu + Sidebar launcher + HTML — `appsscript/Code.gs` (`showSidebar`, menu "Remote AI") + `appsscript/Sidebar.html`
+- [x] T9.4 UI glassmorphism (Liquid Glass-inspired): backdrop blur, gradient accent, dark mode qua `prefers-color-scheme`
+- [x] T9.5 Host status: dot ONLINE/OFFLINE + heartbeat tự suy OFFLINE nếu quá 90s không update — `getDashboard()`
+- [x] T9.6–9.8 Selectors: project (chỉ hiện project `allowed=TRUE`), provider (claude), session
+- [x] T9.9–9.11 Prompt input + Send (Ctrl+Enter) — `sidebarSendPrompt()` enqueue SEND_PROMPT
+- [x] T9.12–9.13 Interrupt (turn abort) + Terminate (confirm trước) buttons
+- [x] T9.14 Session list với status badge (IDLE/RUNNING/ERROR/CREATING), click để chọn
+- [x] T9.15 Error notifications: toast (server errors hiện qua `withFailureHandler`)
+- [x] T9.16 Connection indicator + refresh; polling dashboard 5s
+- [x] Server API: `getDashboard()`, `getOutput()`, `sidebarCreateSession/SendPrompt/Interrupt/Terminate/Ping` — máy B chỉ ghi COMMANDS PENDING đúng protocol
+
+### M10 – Output Synchronization
+
+- [x] T10.1–10.7 Event envelope + sequence + chunking + batching + SQLite buffer — đã có từ S1/S2 (agent_core `emit_event` → events table → flush batch)
+- [x] T10.8–10.10 Sidebar output renderer + auto-scroll (checkbox, chỉ scroll khi đang ở đáy) — `#output` box, render theo stream (stdout/stderr/system/result khác màu)
+- [x] T10.11 History pagination: `getOutput(sessionId, afterSeq, limit)` — incremental theo seq, không tải lại toàn bộ
+- [x] T10.12 Duplicate event detection: `EventRepository.append` trả seq của row có sẵn khi event_id trùng (INSERT OR IGNORE)
+- [x] T10.13 Output retention policy: `agent.output_retention_days` (mặc định 7) — purge synced events SQLite + blank OUTPUT sheet rows cũ (block update gộp, rate-limit 1 lần/ngày) — `agent_core.purge_old_events()`
+- [x] ANSI stripping (T10 "ANSI formatting support"): strip escape trước khi ghi Sheet — `ansi.py`, gọi tại `emit_event` boundary; fast-path khi không có `\x1b`
+
+### Tests (12 test mới, tổng 72/72 pass)
+
+- `test_output_sync.py` (12): strip ANSI (color/cursor/OSC hyperlink/control chars), dedupe event_id, offline-then-reconnect giữ thứ tự seq (E2E-13), purge SQLite (bỏ qua unsynced), purge sheet rows, rate-limit purge
+
+**Kiểm chứng:** pytest **72/72** · mypy strict **clean** · ruff check/format **clean** · imports OK.
+
+### Còn lại của S5 (cần spreadsheet thật)
+
+- Deploy Apps Script (dán Code.gs + tạo file Sidebar.html trong Apps Script editor) và test Sidebar với spreadsheet thật.
+- Verify polling feel thực tế (dashboard 5s / output 2.5s) với quota Sheets API — liên quan spike T2.9 còn blocked.
+- Sidebar chỉ hỗ trợ provider `claude`; thêm codex khi M07 xong (S6).
 
 ### Definition of Done (S1)
 
