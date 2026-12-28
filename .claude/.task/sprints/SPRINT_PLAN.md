@@ -10,7 +10,7 @@
 | S1 | M01 + M02 | Project foundation + Google Sheets A↔B communication | ⏳ In progress |
 | S2 | M03 + M04 | SQLite persistence + Agent core (poll/claim/dispatch) | 🔜 |
 | S3 | M05 + Spike PTY/SDK | Terminal Manager + spike Claude Code headless | 🔜 |
-| S4 | M06 + M08 | Claude adapter + Session Manager (multi-session) | 🔜 |
+| S4 | M06 + M08 | Claude adapter + Session Manager (multi-session) | ✅ Code done (chưa commit) |
 | S5 | M09 + M10 | Sheets Sidebar UI + Output synchronization | 🔜 |
 | S6 | M07 + M11 + M12 | Codex adapter + Approval workflow + Recovery | 🔜 |
 | S7 | M13 + M14 | Windows deployment + Testing & docs → MVP | 🔜 |
@@ -90,6 +90,46 @@ Làm sớm vì kết quả ảnh hưởng trực tiếp đến verify được S
 ### Còn blocked (cần spreadsheet thật từ bạn)
 
 - T2.9 spike rate-limit, T2.10 verify end-to-end, và smoke test agent thật (health check + heartbeat lên Sheet).
+
+## Sprint 4 – M06 + M08 (code side hoàn thành — CHƯA commit theo yêu cầu)
+
+### M06 – Claude Code Integration
+
+- [x] T6.1 Provider interface chung — `providers/base.py` (`SessionProvider` Protocol, `ProviderSession`, `ProviderEvent`, `ProviderStatus` — status là enum từ JSON event, không parse ANSI)
+- [x] T6.2 Claude adapter headless — `providers/claude_provider.py`:
+  - 1 process `claude --input-format stream-json --output-format stream-json --verbose` / session
+  - Binary pipe + `read1()` (bài học spike 2), stderr tách riêng làm log
+  - Auto-detect `claude.exe` (đường npm trực tiếp, không qua shim)
+  - Prompts serialize: prompt giữa turn → queue, tự gửi khi nhận `result` (E2E-07)
+  - Interrupt = control message stdin, không kill process
+  - `--permission-mode` / `--allowedTools` cấu hình được (rủi ro spike #2)
+- [x] T6.3 Status detection từ structured events: init→IDLE, assistant→RUNNING, result(ok)→IDLE, result(error)→ERROR
+- [x] T6.4 Provider session id persistence: `provider_session_id` capture từ event đầu tiên, ghi SQLite (dùng cho `--resume` recovery ở M12)
+- [x] T6.5 Permission handling: `config.yaml > agent.claude.permission_mode/allowed_tools` — chạy xa nên set `plan`/`dontAsk` để không treo
+
+### M08 – Session Management
+
+- [x] T8.1 Session Manager — `session_manager.py`: create / send_prompt / interrupt / terminate / close, registry trong SQLite
+- [x] T8.2 Provider session mapping (claude → adapter, extensible cho codex S6)
+- [x] T8.3 Working dir validation: bắt buộc absolute + whitelist root qua `agent.project_root_dirs` (E2E-15, chống payload cwd escape)
+- [x] T8.4 Max session limit — `agent.max_sessions` (mặc định 10)
+- [x] T8.5 Session isolation: terminate 1 session không ảnh hưởng session khác (test)
+- [x] T8.6 AgentCore dispatch action: CREATE_SESSION / SEND_PROMPT / INTERRUPT / TERMINATE / CLOSE_SESSION / PING — thay stub echo của S2
+- [x] T8.7 Boot reconciliation: sau restart, session cũ → ERROR (provider process đã mất), không tự chạy lại prompt
+- [x] T8.8 Whitelist gate cho CREATE_SESSION: check `project_id` trong payload trước khi tạo (trước đây chỉ check session có sẵn)
+
+### Tests (23 test mới, tổng 60/60 pass)
+
+- `test_session_manager.py` (17): whitelist/unknown project/provider, cwd validation, limit, prompt routing đúng session (E2E-10), terminate isolation + idempotent, provider_session_id persistence, status transitions, reconcile boot
+- `test_agent_dispatch.py` (6): dispatch 6 action qua AgentCore, unknown action → FAILED, prompt vào session unknown → FAILED
+- `test_claude_provider.py` (7): parse stream-json events (init/assistant/result ok/error), prompt serialization queue, interrupt message shape — không cần CLI thật
+
+**Kiểm chứng:** pytest **60/60** · mypy strict **clean** (src+tests) · ruff check/format **clean** · `rai-agent` khởi động đúng (báo lỗi config thiếu .env như cũ).
+
+### Còn lại của S4 (cần Claude CLI thật + spreadsheet)
+
+- Smoke test end-to-end: tạo session thật qua CREATE_SESSION command, gửi prompt, interrupt turn đang chạy (verify adapter với CLI thật, không chỉ fake).
+- Spike con permission-mode khi chạy xa (rủi ro spike #2 — cần prompt thật buộc dùng tool).
 
 ### Definition of Done (S1)
 

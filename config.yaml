@@ -28,3 +28,22 @@ logging:
 agent:
   # Command must be claimed before execution; expired pending commands are skipped.
   command_ttl_seconds: 300
+  # M08: maximum concurrent sessions on this host.
+  max_sessions: 10
+  # M11 (early): session working dirs must be under one of these roots.
+  # Empty list = accept any absolute path. e.g.:
+  # project_root_dirs:
+  #   - D:\_Project
+  project_root_dirs: []
+
+  # M06: Claude Code adapter (headless stream-json mode — see spike report).
+  claude:
+    enabled: true
+    # Empty = auto-detect (%APPDATA%\npm\...\claude.exe, then PATH).
+    exe: ""
+    # "" = CLI default. For unattended remote runs consider "plan" or "dontAsk"
+    # so a permission prompt cannot hang the session.
+    permission_mode: ""
+    # e.g. [Read, Grep, Bash] — empty = CLI default (full tool set).
+    allowed_tools: []
+    startup_timeout_seconds: 15
