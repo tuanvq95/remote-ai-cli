@@ -1,0 +1,410 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <base target="_top">
+  <meta charset="utf-8">
+  <style>
+    :root {
+      --bg: #f4f6fb;
+      --card: rgba(255, 255, 255, 0.72);
+      --card-border: rgba(255, 255, 255, 0.9);
+      --text: #1c2333;
+      --muted: #66708a;
+      --accent: #4f6df5;
+      --accent-2: #7c5cf0;
+      --danger: #e5484d;
+      --ok: #2f9e6e;
+      --warn: #d97706;
+      --mono: "Cascadia Code", "Consolas", monospace;
+      --shadow: 0 8px 24px rgba(28, 35, 51, 0.10);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #14161d;
+        --card: rgba(30, 34, 46, 0.72);
+        --card-border: rgba(255, 255, 255, 0.08);
+        --text: #e8eaf2;
+        --muted: #9aa3b8;
+        --shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+      }
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: "Segoe UI", system-ui, sans-serif;
+      background:
+        radial-gradient(1000px 500px at -10% -10%, rgba(79,109,245,0.14), transparent 60%),
+        radial-gradient(800px 400px at 110% 0%, rgba(124,92,240,0.12), transparent 55%),
+        var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      padding: 12px;
+      font-size: 13px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--card-border);
+      border-radius: 14px;
+      box-shadow: var(--shadow);
+      backdrop-filter: blur(14px);
+      padding: 12px;
+      margin-bottom: 12px;
+    }
+    h1 { font-size: 15px; font-weight: 700; letter-spacing: 0.2px; }
+    h2 { font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase;
+         letter-spacing: 0.8px; margin-bottom: 8px; }
+    .row { display: flex; align-items: center; gap: 8px; }
+    .between { justify-content: space-between; }
+    .grow { flex: 1; }
+    .muted { color: var(--muted); }
+    .mono { font-family: var(--mono); font-size: 11.5px; }
+
+    .status-dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+    .dot-online { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+    .dot-offline { background: var(--danger); }
+    .dot-unknown { background: var(--muted); }
+
+    select, input[type=text], textarea {
+      width: 100%;
+      background: var(--card);
+      color: var(--text);
+      border: 1px solid var(--card-border);
+      border-radius: 8px;
+      padding: 7px 9px;
+      font-size: 13px;
+      font-family: inherit;
+      outline: none;
+    }
+    select:focus, textarea:focus { border-color: var(--accent); }
+    textarea { resize: vertical; min-height: 64px; }
+
+    button {
+      border: none; border-radius: 9px; padding: 8px 12px;
+      font-size: 12.5px; font-weight: 600; cursor: pointer;
+      background: linear-gradient(135deg, var(--accent), var(--accent-2));
+      color: #fff; transition: transform 0.06s ease, opacity 0.15s;
+    }
+    button:hover { opacity: 0.92; }
+    button:active { transform: scale(0.98); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    button.ghost {
+      background: transparent; color: var(--text);
+      border: 1px solid var(--card-border);
+    }
+    button.danger { background: var(--danger); }
+    button.warn { background: var(--warn); }
+    button.small { padding: 5px 9px; font-size: 11.5px; }
+
+    .session-item {
+      display: flex; align-items: center; gap: 8px;
+      padding: 8px; border-radius: 10px; cursor: pointer;
+      border: 1px solid transparent; margin-bottom: 6px;
+    }
+    .session-item:hover { background: rgba(79,109,245,0.07); }
+    .session-item.selected { border-color: var(--accent); background: rgba(79,109,245,0.10); }
+    .badge {
+      font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 20px;
+      text-transform: uppercase; letter-spacing: 0.5px;
+    }
+    .b-idle { background: rgba(47,158,110,0.15); color: var(--ok); }
+    .b-running { background: rgba(79,109,245,0.15); color: var(--accent); }
+    .b-error { background: rgba(229,72,77,0.15); color: var(--danger); }
+    .b-creating { background: rgba(217,119,6,0.15); color: var(--warn); }
+    .b-closed { background: rgba(102,112,138,0.15); color: var(--muted); }
+
+    #output {
+      background: rgba(10, 12, 18, 0.92);
+      color: #d5dae6;
+      border-radius: 10px;
+      padding: 10px;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      line-height: 1.5;
+      height: 260px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    #output .ev-system { color: #8b93ad; }
+    #output .ev-stdout { color: #d5dae6; }
+    #output .ev-stderr { color: #ff8a8f; }
+    #output .ev-result { color: #7ee2b8; }
+
+    .cmd-item { padding: 6px 8px; border-bottom: 1px solid var(--card-border); }
+    .cmd-item:last-child { border-bottom: none; }
+
+    #toast {
+      position: fixed; bottom: 14px; left: 14px; right: 14px;
+      background: var(--text); color: var(--bg);
+      border-radius: 10px; padding: 10px 14px; font-size: 12.5px;
+      opacity: 0; pointer-events: none; transition: opacity 0.25s;
+      z-index: 50;
+    }
+    #toast.show { opacity: 0.95; }
+    #toast.err { background: var(--danger); color: #fff; }
+    .hidden { display: none; }
+    .spinner {
+      display: inline-block; width: 12px; height: 12px;
+      border: 2px solid var(--muted); border-top-color: var(--accent);
+      border-radius: 50%; animation: spin 0.8s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+  </style>
+</head>
+<body>
+  <div class="card row between">
+    <div>
+      <h1>Remote AI</h1>
+      <div class="muted mono" id="hostLabel">—</div>
+    </div>
+    <div class="row">
+      <span class="status-dot dot-unknown" id="statusDot"></span>
+      <span id="statusLabel" class="muted">…</span>
+      <button class="ghost small" id="btnRefresh" title="Refresh">⟳</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>New session</h2>
+    <div class="row" style="margin-bottom:8px">
+      <select id="projectSel" class="grow"></select>
+      <select id="providerSel" style="width:110px">
+        <option value="claude">Claude</option>
+      </select>
+    </div>
+    <div class="row">
+      <input type="text" id="titleInput" placeholder="Title (optional)" class="grow">
+      <button id="btnCreate">Create</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Sessions</h2>
+    <div id="sessionList" class="muted">No sessions yet.</div>
+  </div>
+
+  <div class="card" id="controlCard">
+    <h2>Control</h2>
+    <textarea id="promptInput" placeholder="Type a prompt… (Ctrl+Enter to send)"></textarea>
+    <div class="row" style="margin-top:8px">
+      <button id="btnSend" class="grow" disabled>Send</button>
+      <button id="btnInterrupt" class="warn" disabled>Interrupt</button>
+      <button id="btnTerminate" class="danger small" disabled>Terminate</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row between" style="margin-bottom:8px">
+      <h2 style="margin:0">Output</h2>
+      <label class="row muted" style="gap:4px; font-size:11.5px">
+        <input type="checkbox" id="autoScroll" checked> auto-scroll
+      </label>
+    </div>
+    <div id="output"><span class="muted">Select a session to view output.</span></div>
+  </div>
+
+  <div class="card">
+    <h2>Recent commands</h2>
+    <div id="cmdList" class="muted">—</div>
+  </div>
+
+  <div id="toast"></div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    let state = null;
+    let selectedSession = null;
+    let outputCursor = 0;      // last seq fetched for the selected session
+    let outputSession = null;  // session id output cursor belongs to
+    let pollTimer = null;
+    let outputTimer = null;
+
+    function toast(msg, isErr) {
+      const t = $('toast');
+      t.textContent = msg;
+      t.className = isErr ? 'err show' : 'show';
+      clearTimeout(t._h);
+      t._h = setTimeout(() => (t.className = isErr ? 'err' : ''), 3200);
+    }
+
+    function run(fnName, args, onOk) {
+      // google.script.run with success/failure plumbing
+      const runner = google.script.run
+        .withSuccessHandler((res) => { onOk(res, null); })
+        .withFailureHandler((err) => {
+          toast((err && err.message) || String(err), true);
+          onOk(null, err);
+        });
+      runner[fnName].apply(runner, args);
+    }
+
+    function esc(s) {
+      return String(s == null ? '' : s)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function badge(status) {
+      const s = (status || '').toLowerCase();
+      const cls = { idle: 'b-idle', running: 'b-running', error: 'b-error',
+                    creating: 'b-creating', closed: 'b-closed' }[s] || 'b-closed';
+      return '<span class="badge ' + cls + '">' + esc(status || '?') + '</span>';
+    }
+
+    function renderDashboard(d) {
+      state = d;
+      const host = d.host || {};
+      const online = host.status === 'ONLINE';
+      $('statusDot').className = 'status-dot ' + (host.host_id ? (online ? 'dot-online' : 'dot-offline') : 'dot-unknown');
+      $('statusLabel').textContent = host.host_id ? host.status : 'no host';
+      $('hostLabel').textContent = host.host_id ? host.name + ' · ' + host.host_id : 'no host registered';
+
+      // project selector
+      const projSel = $('projectSel');
+      const prev = projSel.value;
+      projSel.innerHTML = d.projects.map((p) =>
+        '<option value="' + esc(p.project_id) + '">' + esc(p.name || p.project_id) + '</option>'
+      ).join('') || '<option value="">(no allowed projects)</option>';
+      if (prev) projSel.value = prev;
+
+      // sessions
+      const list = $('sessionList');
+      if (!d.sessions.length) {
+        list.innerHTML = '<span class="muted">No sessions yet.</span>';
+      } else {
+        list.innerHTML = d.sessions.map((s) => {
+          const sel = s.session_id === selectedSession ? ' selected' : '';
+          return '<div class="session-item' + sel + '" data-sid="' + esc(s.session_id) + '">' +
+            '<div class="grow"><div><b>' + esc(s.title || s.session_id.slice(0, 8)) + '</b> ' +
+            badge(s.status) + '</div>' +
+            '<div class="muted mono">' + esc(s.provider) + ' · ' + esc(s.project_id) +
+            (s.provider_session_id ? ' · psid:' + esc(s.provider_session_id.slice(0, 8)) : '') +
+            '</div></div></div>';
+        }).join('');
+        list.querySelectorAll('.session-item').forEach((el) => {
+          el.onclick = () => selectSession(el.getAttribute('data-sid'));
+        });
+      }
+
+      // command list
+      $('cmdList').innerHTML = (d.lastCommands || []).map((c) =>
+        '<div class="cmd-item"><div class="row between">' +
+        '<span class="mono"><b>' + esc(c.action) + '</b> ' +
+        (c.session_id ? '→ ' + esc(String(c.session_id).slice(0, 8)) : '') + '</span>' +
+        badge(c.status) + '</div>' +
+        (c.error ? '<div class="muted" style="color:var(--danger)">' + esc(c.error) + '</div>' : '') +
+        '</div>'
+      ).join('') || '<span class="muted">—</span>';
+
+      updateButtons();
+    }
+
+    function selectSession(sid) {
+      selectedSession = sid;
+      if (outputSession !== sid) {
+        outputSession = sid;
+        outputCursor = 0;
+        $('output').innerHTML = '<span class="muted">loading…</span>';
+      }
+      refreshDashboard();
+      fetchOutput(true);
+    }
+
+    function updateButtons() {
+      const has = !!selectedSession;
+      $('btnSend').disabled = !has;
+      $('btnInterrupt').disabled = !has;
+      $('btnTerminate').disabled = !has;
+      const sess = (state && state.sessions || []).find((s) => s.session_id === selectedSession);
+      $('btnSend').textContent = sess && sess.status === 'RUNNING' ? 'Queue prompt' : 'Send';
+    }
+
+    function refreshDashboard() {
+      run('getDashboard', [], (d, err) => { if (!err && d) renderDashboard(d); });
+    }
+
+    function fetchOutput(reset) {
+      if (!selectedSession) return;
+      const after = reset ? 0 : outputCursor;
+      run('getOutput', [selectedSession, after, 300], (events, err) => {
+        if (err || !events) return;
+        if (reset) { outputCursor = 0; $('output').innerHTML = ''; }
+        if (!events.length) {
+          if (reset) $('output').innerHTML = '<span class="muted">No output yet.</span>';
+          return;
+        }
+        const box = $('output');
+        const atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 30;
+        events.forEach((ev) => {
+          outputCursor = Math.max(outputCursor, ev.seq);
+          const div = document.createElement('div');
+          div.className = 'ev-' + (ev.stream || 'stdout');
+          const ts = (ev.ts || '').slice(11, 19);
+          div.textContent = '[' + ts + '] ' + ev.chunk;
+          box.appendChild(div);
+        });
+        // trim old DOM nodes
+        while (box.childNodes.length > 800) box.removeChild(box.firstChild);
+        if ($('autoScroll').checked && atBottom) box.scrollTop = box.scrollHeight;
+      });
+    }
+
+    // --- actions -----------------------------------------------------------
+    $('btnCreate').onclick = () => {
+      const host = state && state.host;
+      if (!host || !host.host_id) return toast('Chưa có host đăng ký', true);
+      const projectId = $('projectSel').value;
+      if (!projectId) return toast('Chưa có project được whitelist', true);
+      const provider = $('providerSel').value;
+      const title = $('titleInput').value.trim();
+      $('btnCreate').disabled = true;
+      run('sidebarCreateSession', [host.host_id, projectId, provider, title], (cid, err) => {
+        $('btnCreate').disabled = false;
+        if (!err) { toast('Đã tạo lệnh CREATE_SESSION (' + cid.slice(0, 8) + '…)'); refreshDashboard(); }
+      });
+    };
+
+    $('btnSend').onclick = () => {
+      const host = state && state.host;
+      const prompt = $('promptInput').value;
+      if (!host || !selectedSession) return;
+      if (!prompt.trim()) return toast('Prompt trống', true);
+      $('btnSend').disabled = true;
+      run('sidebarSendPrompt', [host.host_id, selectedSession, prompt], (cid, err) => {
+        $('btnSend').disabled = false;
+        if (!err) { $('promptInput').value = ''; toast('Đã gửi prompt'); }
+      });
+    };
+
+    $('btnInterrupt').onclick = () => {
+      const host = state && state.host;
+      if (!host || !selectedSession) return;
+      run('sidebarInterrupt', [host.host_id, selectedSession], () => toast('Đã gửi INTERRUPT'));
+    };
+
+    $('btnTerminate').onclick = () => {
+      const host = state && state.host;
+      if (!host || !selectedSession) return;
+      if (!confirm('Terminate session ' + selectedSession.slice(0, 8) + '…?')) return;
+      run('sidebarTerminate', [host.host_id, selectedSession], (cid, err) => {
+        if (!err) { toast('Đã gửi TERMINATE'); selectedSession = null; refreshDashboard(); }
+      });
+    };
+
+    $('btnRefresh').onclick = () => { refreshDashboard(); fetchOutput(false); };
+
+    $('promptInput').addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); $('btnSend').click(); }
+    });
+
+    $('promptInput').addEventListener('input', updateButtons);
+
+    // --- polling ------------------------------------------------------------
+    function startPolling() {
+      refreshDashboard();
+      pollTimer = setInterval(refreshDashboard, 5000);
+      outputTimer = setInterval(() => fetchOutput(false), 2500);
+    }
+    startPolling();
+  </script>
+</body>
+</html>
