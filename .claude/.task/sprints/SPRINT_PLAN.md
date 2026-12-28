@@ -13,7 +13,7 @@
 | S4 | M06 + M08 | Claude adapter + Session Manager (multi-session) | ✅ Code done (chưa commit) |
 | S5 | M09 + M10 | Sheets Sidebar UI + Output synchronization | ✅ Code done (chưa commit) |
 | S6 | M07 + M11 + M12 | Codex adapter + Approval workflow + Recovery | ✅ Code done (chưa commit) |
-| S7 | M13 + M14 | Windows deployment + Testing & docs → MVP | 🔜 |
+| S7 | M13 + M14 | Windows deployment + Testing & docs → MVP | ✅ Code done (chưa commit) |
 
 ## Adjustments vs. original plan (main.md)
 
@@ -238,6 +238,62 @@ Làm sớm vì kết quả ảnh hưởng trực tiếp đến verify được S
 - `codex login` (ChatGPT auth hoặc API key) → verify turn thật + interrupt giữa turn (E2E-05, E2E-09).
 - Test approval mid-turn thật: set `agent.codex.approval_policy: on-request` + prompt buộc dùng command.
 - Deploy Apps Script mới (Code.gs + Sidebar.html) lên spreadsheet thật.
+
+## Sprint 7 – M13 + M14 (code side hoàn thành — CHƯA commit) → MVP
+
+### M13 – Windows Deployment
+
+- [x] T13.1 Installation script — `scripts/install.ps1`: Python check ≥3.11, venv + pip install -e, tạo .env từ example, thư mục data/logs/backups/credentials, health check import, đăng ký Task Scheduler. Idempotent (chạy lại = upgrade)
+- [x] T13.2 Environment setup — venv trong script; dependency qua pyproject
+- [x] T13.3 Configuration setup — .env flow + config.yaml comments (có sẵn); installation.md §2
+- [x] T13.4 Credential setup — credentials/ gitignore (có từ S1); installation.md security checklist
+- [x] T13.5 Task Scheduler registration — task `RAI-Agent`: trigger AtLogOn, RestartInterval 1 phút × 9999 lần, chạy qua `scripts/run-agent.ps1` (watchdog tự restart sau 5s khi crash, dừng thật chỉ khi có `data/stop.flag`)
+- [x] T13.6 Startup script — `scripts/run-agent.ps1` (cũng được Task Scheduler dùng)
+- [x] T13.7 Stop script — `scripts/stop-agent.ps1`: stop flag trước (watchdog không restart lại) → dừng task → kill process agent + codex strays
+- [x] T13.8 Health check — `scripts/health-check.ps1`: task state, process, độ tươi log (<120s), SQLite, 3 ERROR cuối; exit code 0/1. Đã chạy thật: báo đúng "not registered" khi chưa cài
+- [x] T13.9 Upgrade procedure — `scripts/upgrade.ps1`: backup DB (online sqlite3 backup, giữ 7 bản) → git pull → reinstall → restart; ghi chú rollback
+- [x] T13.10 Backup procedure — `Database.backup_to` (có từ S2) + upgrade.ps1 tự backup
+- [x] Bonus: `src/remote_ai_cli/__main__.py` — `python -m remote_ai_cli` chạy được (watchdog dùng)
+
+### M14 – Testing and Documentation
+
+- [x] T14.1–14.10 Tests — tổng **116/116 pass**:
+  - Unit/repo đã có từ S1–S6 (98 tests)
+  - **Mới `test_e2e_scenarios.py` (12):** E2E matrix chạy full pipeline không cần mạng/CLI thật —
+    E2E-02/04/05 create+prompt, E2E-07 multi-prompt, E2E-08/09 interrupt,
+    E2E-10 isolation + terminate-one-keeps-other, E2E-11 offline→online giữ lịch sử,
+    E2E-12 restart recovery (claimed→FAILED, session→ERROR, psid giữ để resume),
+    E2E-13 burst 120 events flush đủ + thứ tự seq gapless không trùng,
+    E2E-14 duplicate command không chạy 2 lần, E2E-15 project ngoài whitelist bị chặn,
+    E2E-16 approval DENIED → command FAILED không chạy action
+  - **Mới `test_agent_main.py` (6):** build_providers enable/disable từng provider, logging setup (file + rotating + quiet loggers), module entry
+  - Coverage: 66% → **70%** (phần còn lại là subprocess/CLI thật — cần smoke test tay)
+- [x] T14.11 Security tests — whitelist (E2E-15), cwd roots, approval gate (E2E-16), credential không vào git (checklist)
+- [x] T14.12 Installation documentation — `docs/installation.md`
+- [x] T14.13 User guide — `docs/user-guide.md` (Sidebar workflow, badge, approvals)
+- [x] T14.14 Troubleshooting guide — `docs/troubleshooting.md` (triệu chứng → nguyên nhân → sửa)
+- [x] README.md cập nhật: trạng thái MVP, cấu trúc mới, links docs
+
+**Kiểm chứng:** pytest **116/116** · mypy strict **clean** · ruff check/format **clean** · 5 PowerShell scripts parse OK + health-check chạy thật · `python -m remote_ai_cli` entry OK.
+
+### MVP Release Criteria (main.md §6) — đối chiếu
+
+| Criteria | Trạng thái code | Cần verify thật |
+|---|---|---|
+| Sidebar hoạt động | ✅ S5 | ⏳ spreadsheet thật |
+| Agent kết nối Sheets | ✅ S1 | ⏳ spreadsheet thật |
+| Agent tự khởi chạy | ✅ S7 (Task Scheduler) | ⏳ chạy install.ps1 |
+| Tạo Claude/Codex session | ✅ S4/S6 | ⏳ CLI login |
+| Gửi prompt / output / multi-session / interrupt / terminate | ✅ (E2E tests) | ⏳ smoke thật |
+| Lịch sử SQLite + batch sync + heartbeat + reconnect | ✅ | ⏳ |
+| Whitelist + idempotency | ✅ (E2E-14/15 tests) | — |
+
+### Còn lại của S7 (cần bạn làm — không làm được bằng code)
+
+1. `scripts\install.ps1` trên máy A thật → điền `.env` → start task → check HOSTS sheet ONLINE.
+2. `codex login` + `claude login` → smoke E2E-02..09 với CLI thật.
+3. Deploy Apps Script (Code.gs + Sidebar.html) → test Sidebar + approval flow.
+4. Spike T2.9 (rate-limit Sheets) với spreadsheet thật → chốt polling params.
 
 ### Definition of Done (S1)
 
