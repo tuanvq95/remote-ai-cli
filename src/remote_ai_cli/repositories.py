@@ -127,6 +127,10 @@ class EventRepository:
                VALUES (?, ?, ?, ?, ?, ?, 0)""",
             (event_id, host_id, session_id, stream, chunk, _now()),
         )
+        if cur.rowcount == 0:
+            # Duplicate event_id (retry/redelivery): dedupe, return existing seq.
+            row = self.db.one("SELECT seq FROM events WHERE event_id = ?", (event_id,))
+            return int(row["seq"]) if row else -1
         return cur.lastrowid or -1
 
     def unsynced(self, limit: int = 200) -> list[sqlite3.Row]:

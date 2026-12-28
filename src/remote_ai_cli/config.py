@@ -50,6 +50,9 @@ class ClaudeConfig(BaseModel):
 class AgentConfig(BaseModel):
     command_ttl_seconds: int = Field(default=300, ge=10)
     max_sessions: int = Field(default=10, ge=1)
+    # M10 retention: synced events + OUTPUT sheet rows older than this are
+    # purged (SQLite daily, sheet rows lazily on flush). 0 = keep forever.
+    output_retention_days: int = Field(default=7, ge=0)
     # When non-empty, session working dirs must live under one of these roots
     # (whitelist hardening, E2E-15). Empty = accept any absolute path.
     project_root_dirs: list[str] = Field(default_factory=list)
