@@ -120,12 +120,20 @@ class EventRepository:
     def __init__(self, db: Database) -> None:
         self.db = db
 
-    def append(self, event_id: str, host_id: str, session_id: str, stream: str, chunk: str) -> int:
+    def append(
+        self,
+        event_id: str,
+        host_id: str,
+        session_id: str,
+        stream: str,
+        chunk: str,
+        command_id: str = "",
+    ) -> int:
         cur = self.db.execute(
             """INSERT OR IGNORE INTO events
-               (event_id, host_id, session_id, stream, chunk, ts, synced)
-               VALUES (?, ?, ?, ?, ?, ?, 0)""",
-            (event_id, host_id, session_id, stream, chunk, _now()),
+               (event_id, host_id, session_id, stream, chunk, ts, synced, command_id)
+               VALUES (?, ?, ?, ?, ?, ?, 0, ?)""",
+            (event_id, host_id, session_id, stream, chunk, _now(), command_id),
         )
         if cur.rowcount == 0:
             # Duplicate event_id (retry/redelivery): dedupe, return existing seq.
@@ -207,3 +215,13 @@ class SessionRepository:
     def is_project_allowed(self, project_id: str) -> bool:
         row = self.db.one("SELECT allowed FROM projects WHERE project_id = ?", (project_id,))
         return bool(row and row["allowed"])
+
+    def count_live(self, host_id: str) -> int:
+        """Sessions that consume a slot against max_sessions (B9): anything
+        that is not CLOSED/ERROR — dead sessions free their slot."""
+        row = self.db.one(
+            """SELECT COUNT(*) AS c FROM sessions
+               WHERE host_id = ? AND status NOT IN ('CLOSED', 'ERROR')""",
+            (host_id,),
+        )
+        return int(row["c"]) if row else 0
