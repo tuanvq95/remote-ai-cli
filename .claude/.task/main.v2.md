@@ -957,3 +957,94 @@ Vì vậy:
 - Có claim owner.
 - Có timeout và expiration.
 - Không retry mù các lệnh có thể đã được thực thi.
+
+## 8.3. Windows terminal
+
+Claude Code cần môi trường terminal tương tác phù hợp.
+
+Codex App Server cần giao tiếp JSON-RPC qua stdio.
+
+Không nên ép cả hai provider dùng chung một cách giao tiếp nếu protocol khác nhau.
+
+## 8.4. Security
+
+- Không mở inbound port trên Windows.
+- Chỉ Agent chủ động gọi Apps Script Web App qua HTTPS.
+- Giới hạn project directory.
+- Không cho phép command tùy ý từ Sidebar.
+- Không bỏ qua permission system của Claude Code hoặc Codex.
+- Bảo vệ shared secret.
+- Không expose API endpoint chứa thông tin nhạy cảm.
+
+---
+
+# 9. MVP Development Priority
+
+Thứ tự triển khai đề xuất:
+
+| Priority | Milestone | Mục tiêu |
+|---|---|---|
+| P0 | M01 | Project foundation |
+| P0 | M02 | Apps Script Web App |
+| P0 | M03 | SQLite |
+| P0 | M04 | Agent Core |
+| P0 | M05 | Terminal Manager |
+| P0 | M06 | Claude Code |
+| P1 | M07 | Codex |
+| P1 | M08 | Session Management |
+| P1 | M09 | Sidebar UI |
+| P1 | M10 | Output Sync |
+| P1 | M11 | Security |
+| P1 | M12 | Recovery |
+| P1 | M13 | Deployment |
+| P1 | M14 | Testing |
+
+MVP có thể chia thành hai giai đoạn:
+
+**MVP 1:**
+
+- Apps Script Web App.
+- Python Agent.
+- SQLite.
+- Claude Code.
+- Sidebar.
+- Prompt và output.
+- Interrupt / terminate.
+
+**MVP 2:**
+
+- Codex.
+- Multi-session.
+- Approval.
+- Recovery.
+- Full security.
+- Deployment hoàn chỉnh.
+
+---
+
+# 10. Definition of Done
+
+Một task chỉ được xem là hoàn thành khi:
+
+1. Code đã được triển khai.
+2. Có validation và error handling.
+3. Có logging phù hợp.
+4. Có test nếu task cần test.
+5. Không hardcode secret.
+6. Có tài liệu nếu thay đổi ảnh hưởng đến cách cài đặt hoặc sử dụng.
+7. Đáp ứng acceptance criteria của task.
+
+Toàn dự án được xem là hoàn thành khi có thể:
+
+- Mở Google Sheets trên máy B.
+- Mở Sidebar.
+- Chọn project trên máy A.
+- Tạo Claude hoặc Codex session.
+- Gửi prompt.
+- Nhận output.
+- Gửi input bổ sung.
+- Interrupt hoặc terminate.
+- Theo dõi trạng thái session.
+- Khôi phục hoạt động sau khi Agent mất kết nối hoặc restart.
+
+**Final architecture constraint:** Không sử dụng Google Cloud Project riêng, Service Account, Google Sheets API hoặc dịch vụ backend/database trả phí của Google Cloud. Google Apps Script Web App và Spreadsheet Service là lớp giao tiếp duy nhất giữa Google Sheets và Python Agent.
