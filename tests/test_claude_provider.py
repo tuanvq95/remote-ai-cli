@@ -6,8 +6,13 @@ event shapes captured in spikes/s3-claude-headless (init, assistant, result).
 
 from __future__ import annotations
 
+import subprocess
+import sys
+import threading
+
 from remote_ai_cli.providers.base import ProviderEvent, ProviderSession, ProviderStatus
 from remote_ai_cli.providers.claude_provider import _ClaudeSessionProc
+from remote_ai_cli.providers.process import stop_process
 
 
 def make_proc() -> tuple[_ClaudeSessionProc, list[ProviderEvent]]:
@@ -112,3 +117,59 @@ def test_interrupt_message_shape() -> None:
     msg = _interrupt_request("r1")
     assert msg["type"] == "control_request"
     assert msg["request"]["subtype"] == "interrupt"
+
+
+def test_new_turn_clears_error_of_previous_one() -> None:
+    """The init event of the next turn must not carry the old ERROR status."""
+    proc, _events = make_proc()
+    proc.enqueue = lambda msg: None  # type: ignore[method-assign]
+    proc._handle_event({"type": "result", "is_error": True, "result": "boom"})
+    proc._pending_prompts.append("next")
+    proc._send_next_prompt()
+    assert proc.handle is not None
+    assert proc.handle.status == ProviderStatus.RUNNING
+
+
+def test_interrupted_turn_is_not_an_error() -> None:
+    proc, events = make_proc()
+    proc.interrupted = True
+    aborted = {"type": "result", "is_error": True, "terminal_reason": "aborted_streaming"}
+    proc._handle_event(aborted)
+    assert proc.handle is not None
+    assert proc.handle.status == ProviderStatus.IDLE
+    assert not events[-1].is_error
+    proc._handle_event(aborted)  # a later failure is a real one
+    assert events[-1].is_error
+
+
+def test_chatty_stderr_does_not_block_and_explains_the_exit() -> None:
+    script = (
+        "import sys; sys.stderr.write('w' * 300000 + 'no such session'); sys.stderr.flush();"
+        'print(\'{"type": "system", "subtype": "init"}\', flush=True); sys.exit(3)'
+    )
+    proc = _ClaudeSessionProc(sys.executable, ".", [sys.executable, "-c", script])
+    handle = ProviderSession(session_id="s1", provider="claude", cwd=".")
+    proc.start(handle)
+    assert proc.init_seen.wait(20)
+    proc.wait_reader()
+    assert handle.status == ProviderStatus.ERROR
+    assert "code=3" in handle.last_error and "no such session" in handle.last_error
+
+
+def test_stop_kills_child_processes() -> None:
+    """npm shims run the real CLI as a child process."""
+    child = "import time; time.sleep(60)"
+    script = (
+        "import subprocess, sys;"
+        f"p = subprocess.Popen([sys.executable, '-c', {child!r}]);"
+        "print(p.pid, flush=True); p.wait()"
+    )
+    parent = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE)
+    assert parent.stdout is not None
+    assert int(parent.stdout.readline()) > 0
+    stop_process(parent)
+    # The child inherited stdout: EOF arrives only when it is gone too.
+    reader = threading.Thread(target=parent.stdout.read, daemon=True)
+    reader.start()
+    reader.join(timeout=10)
+    assert not reader.is_alive()

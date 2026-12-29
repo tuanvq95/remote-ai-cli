@@ -7,6 +7,13 @@ No real codex CLI needed.
 
 from __future__ import annotations
 
+import os
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
 from remote_ai_cli.providers.base import ProviderEvent, ProviderSession, ProviderStatus
 from remote_ai_cli.providers.codex_provider import _CodexServer, _SessionEntry
 
@@ -212,3 +219,87 @@ def test_session_entry_dataclass() -> None:
     handle = ProviderSession(session_id="x", provider="codex", cwd=".")
     entry = _SessionEntry(handle=handle)
     assert entry.callback is None
+
+
+def capture(server: _CodexServer) -> list[dict]:
+    sent: list[dict] = []
+    server._send = lambda m: sent.append(m)  # type: ignore[method-assign]
+    return sent
+
+
+def turn_completed(status: str = "completed") -> dict:
+    turn = {"id": "t1", "status": status}
+    return {"method": "turn/completed", "params": {"threadId": "thread-1", "turn": turn}}
+
+
+def test_prompts_run_one_turn_at_a_time() -> None:
+    server, _handle, _events = make_server()
+    sent = capture(server)
+    server.submit_prompt("s1", "a")
+    server.submit_prompt("s1", "b")
+    assert [m["params"]["input"][0]["text"] for m in sent] == ["a"]
+    server._dispatch(turn_completed())
+    assert [m["params"]["input"][0]["text"] for m in sent] == ["a", "b"]
+
+
+def test_rejected_turn_ends_and_next_prompt_runs() -> None:
+    server, handle, events = make_server()
+    sent = capture(server)
+    server.submit_prompt("s1", "a")
+    server.submit_prompt("s1", "b")
+    server._dispatch({"id": sent[0]["id"], "error": {"message": "bad model"}})
+    assert events[-1].is_result and events[-1].is_error and events[-1].text == "bad model"
+    assert len(sent) == 2 and handle.status == ProviderStatus.RUNNING
+
+
+def test_fatal_error_then_failed_turn_reports_once() -> None:
+    server, handle, events = make_server()
+    capture(server)
+    server.submit_prompt("s1", "a")
+    params = {"threadId": "thread-1", "error": {"message": "quota"}, "willRetry": False}
+    server._dispatch({"method": "error", "params": params})
+    assert handle.status == ProviderStatus.RUNNING  # the turn is not over yet
+    server._dispatch(turn_completed("failed"))
+    assert len([e for e in events if e.is_result]) == 1
+
+
+def test_server_death_fails_every_session() -> None:
+    server, handle, events = make_server()
+    server.exit_reason = "gone"
+    server._fail_sessions()
+    assert handle.status == ProviderStatus.ERROR
+    assert handle.last_error == "gone" and events
+
+
+def test_approval_answers_match_the_protocol() -> None:
+    server, _handle, _events = make_server()
+    sent = capture(server)
+    asked = {"network": {"enabled": True}}
+    for req_id, method in ((1, "commandExecution"), (2, "permissions"), (3, "permissions")):
+        params = {"threadId": "thread-1", "permissions": asked}
+        server._dispatch(
+            {"id": req_id, "method": f"item/{method}/requestApproval", "params": params}
+        )
+    server.answer_approval("1", True)
+    server.answer_approval("2", True)
+    server.answer_approval("3", False)
+    assert [m["result"] for m in sent] == [
+        {"decision": "accept"},
+        {"permissions": asked, "scope": "turn"},
+        {"permissions": {}, "scope": "turn"},
+    ]
+    assert sent[0]["id"] == 1  # original type
+    with pytest.raises(RuntimeError):
+        server.answer_approval("1", True)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="npm shims are .cmd files on Windows")
+def test_silent_server_times_out_instead_of_hanging(tmp_path: Path) -> None:
+    shim = tmp_path / "codex.cmd"
+    shim.write_text(f'@"{sys.executable}" -c "import time; time.sleep(30)"\n')
+    server = _CodexServer(str(shim), startup_timeout=1.0)
+    started = time.monotonic()
+    with pytest.raises(RuntimeError, match="handshake"):
+        server.start()
+    assert time.monotonic() - started < 15
+    assert not server.alive()
