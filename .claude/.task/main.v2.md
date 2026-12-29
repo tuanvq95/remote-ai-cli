@@ -386,3 +386,317 @@ Tasks:
 - [ ] M01-T08: Thiết lập Ruff và type checking.
 - [ ] M01-T09: Thiết lập pytest.
 - [ ] M01-T10: Tạo README và development guide.
+
+Deliverable:
+
+- Python project chạy được.
+- Có cấu hình môi trường.
+- Có logging.
+- Có test framework.
+
+Acceptance criteria:
+
+- Có thể chạy Python Agent từ terminal.
+- Có thể load configuration.
+- Có thể ghi log.
+- Test cơ bản chạy thành công.
+
+## M02 – Google Apps Script Foundation
+
+**Mục tiêu:** Xây dựng Apps Script project và Web App API.
+
+Tasks:
+
+- [ ] M02-T01: Tạo Google Spreadsheet.
+- [ ] M02-T02: Tạo 7 sheets theo data structure.
+- [ ] M02-T03: Khởi tạo Apps Script project.
+- [ ] M02-T04: Thiết lập Apps Script project structure.
+- [ ] M02-T05: Tạo Sidebar HTML.
+- [ ] M02-T06: Tạo Sidebar API bằng `google.script.run`.
+- [ ] M02-T07: Tạo Web App `doPost(e)`.
+- [ ] M02-T08: Xây dựng request router theo action.
+- [ ] M02-T09: Tạo response format thống nhất.
+- [ ] M02-T10: Thiết lập Script Properties.
+- [ ] M02-T11: Tạo shared-secret validation.
+- [ ] M02-T12: Deploy Web App.
+- [ ] M02-T13: Kiểm tra HTTPS communication từ Python.
+
+Deliverable:
+
+- Google Sheets có đầy đủ cấu trúc.
+- Apps Script Web App hoạt động.
+- Python có thể gửi request và nhận response.
+
+Acceptance criteria:
+
+- Sidebar gọi được Apps Script function.
+- Web App nhận được POST request.
+- Request không có token hợp lệ bị từ chối.
+- Không cần Service Account.
+- Không sử dụng Google Sheets API.
+
+## M03 – Local Database
+
+**Mục tiêu:** Xây dựng SQLite storage.
+
+Tasks:
+
+- [ ] M03-T01: Thiết lập SQLite.
+- [ ] M03-T02: Thiết kế database schema.
+- [ ] M03-T03: Tạo migration system.
+- [ ] M03-T04: Tạo Host Repository.
+- [ ] M03-T05: Tạo Project Repository.
+- [ ] M03-T06: Tạo Session Repository.
+- [ ] M03-T07: Tạo Command Repository.
+- [ ] M03-T08: Tạo Output Repository.
+- [ ] M03-T09: Tạo Approval Repository.
+- [ ] M03-T10: Tạo transaction handling.
+- [ ] M03-T11: Tạo database backup mechanism.
+
+Deliverable:
+
+- SQLite database hoạt động.
+- Repository layer hoàn chỉnh.
+- Có migration và backup.
+
+Acceptance criteria:
+
+- CRUD hoạt động.
+- Không mất dữ liệu khi restart.
+- Command và output được lưu local.
+- Transaction đảm bảo consistency.
+
+## M04 – Agent Core
+
+**Mục tiêu:** Xây dựng Python Agent core.
+
+Tasks:
+
+- [ ] M04-T01: Xây dựng Agent entry point.
+- [ ] M04-T02: Xây dựng application lifecycle.
+- [ ] M04-T03: Xây dựng background worker.
+- [ ] M04-T04: Xây dựng command polling loop.
+- [ ] M04-T05: Xây dựng command dispatcher.
+- [ ] M04-T06: Xây dựng heartbeat worker.
+- [ ] M04-T07: Xây dựng Apps Script HTTP client.
+- [ ] M04-T08: Xây dựng request timeout.
+- [ ] M04-T09: Xây dựng retry mechanism.
+- [ ] M04-T10: Xây dựng graceful shutdown.
+
+Deliverable:
+
+- Agent chạy nền trên Windows.
+- Kết nối được Apps Script Web App.
+- Có thể nhận và dispatch command.
+
+Acceptance criteria:
+
+- Agent tự polling command.
+- Không xử lý trùng command đã hoàn thành.
+- Có heartbeat.
+- Có retry khi mất kết nối.
+- Có thể shutdown an toàn.
+
+## M05 – Terminal Manager
+
+**Mục tiêu:** Quản lý terminal và process trên Windows.
+
+Tasks:
+
+- [ ] M05-T01: Nghiên cứu Windows ConPTY.
+- [ ] M05-T02: Xây dựng Terminal Manager.
+- [ ] M05-T03: Tạo terminal process.
+- [ ] M05-T04: Quản lý process ID.
+- [ ] M05-T05: Gửi input vào terminal.
+- [ ] M05-T06: Thu thập terminal output.
+- [ ] M05-T07: Xử lý ANSI escape sequences.
+- [ ] M05-T08: Xây dựng interrupt.
+- [ ] M05-T09: Xây dựng terminate.
+- [ ] M05-T10: Xử lý process crash.
+- [ ] M05-T11: Xây dựng process registry.
+
+Deliverable:
+
+- Terminal Manager có thể tạo và quản lý terminal process.
+
+Acceptance criteria:
+
+- Khởi chạy terminal.
+- Gửi input.
+- Nhận output.
+- Interrupt và terminate.
+- Không để process mồ côi khi Agent shutdown.
+
+## M06 – Claude Code Integration
+
+**Mục tiêu:** Tích hợp Claude Code.
+
+Tasks:
+
+- [ ] M06-T01: Kiểm tra Claude Code installation.
+- [ ] M06-T02: Kiểm tra authentication.
+- [ ] M06-T03: Nghiên cứu CLI interaction.
+- [ ] M06-T04: Xây dựng Claude Provider.
+- [ ] M06-T05: Tạo Claude session.
+- [ ] M06-T06: Gửi prompt.
+- [ ] M06-T07: Thu thập output.
+- [ ] M06-T08: Xử lý interactive input.
+- [ ] M06-T09: Xử lý permission prompt.
+- [ ] M06-T10: Interrupt session.
+- [ ] M06-T11: Terminate session.
+- [ ] M06-T12: Kiểm tra resume session.
+
+Deliverable:
+
+- Claude Code có thể được điều khiển từ Python Agent.
+
+Acceptance criteria:
+
+- Tạo session.
+- Gửi prompt.
+- Nhận output.
+- Xử lý input.
+- Interrupt và terminate.
+
+## M07 – Codex Integration
+
+**Mục tiêu:** Tích hợp OpenAI Codex.
+
+Tasks:
+
+- [ ] M07-T01: Kiểm tra Codex installation.
+- [ ] M07-T02: Kiểm tra authentication.
+- [ ] M07-T03: Nghiên cứu Codex App Server protocol.
+- [ ] M07-T04: Xây dựng JSON-RPC client.
+- [ ] M07-T05: Quản lý stdio communication.
+- [ ] M07-T06: Tạo Codex session/thread.
+- [ ] M07-T07: Gửi prompt.
+- [ ] M07-T08: Thu thập event.
+- [ ] M07-T09: Xử lý approval.
+- [ ] M07-T10: Interrupt turn.
+- [ ] M07-T11: Resume conversation.
+- [ ] M07-T12: Xử lý lỗi protocol.
+
+Deliverable:
+
+- Codex App Server integration.
+
+Acceptance criteria:
+
+- Tạo thread.
+- Gửi prompt.
+- Nhận event.
+- Xử lý approval.
+- Interrupt và tiếp tục conversation.
+
+Lưu ý: Kiểm tra protocol theo phiên bản Codex đang cài đặt. Không hardcode schema dựa trên tài liệu cũ.
+
+## M08 – Session Management
+
+**Mục tiêu:** Quản lý nhiều AI sessions.
+
+Tasks:
+
+- [ ] M08-T01: Xây dựng Session Manager.
+- [ ] M08-T02: Tạo session.
+- [ ] M08-T03: Quản lý session state.
+- [ ] M08-T04: Quản lý session lifecycle.
+- [ ] M08-T05: Mapping session với provider.
+- [ ] M08-T06: Mapping session với project.
+- [ ] M08-T07: Resume session.
+- [ ] M08-T08: Xử lý session crash.
+- [ ] M08-T09: Đồng bộ session state.
+- [ ] M08-T10: Kiểm tra session isolation.
+
+Deliverable:
+
+- Session Manager hoàn chỉnh.
+
+Acceptance criteria:
+
+- Quản lý được nhiều session.
+- Không nhầm lẫn output giữa các session.
+- Session state được lưu vào SQLite.
+- Có thể khôi phục trạng thái sau restart.
+
+## M09 – Google Sheets Sidebar
+
+**Mục tiêu:** Xây dựng giao diện điều khiển.
+
+Tasks:
+
+- [ ] M09-T01: Thiết kế Sidebar UI.
+- [ ] M09-T02: Xây dựng Dashboard.
+- [ ] M09-T03: Hiển thị Host Status.
+- [ ] M09-T04: Hiển thị Project List.
+- [ ] M09-T05: Hiển thị Session List.
+- [ ] M09-T06: Tạo Session UI.
+- [ ] M09-T07: Gửi Prompt UI.
+- [ ] M09-T08: Gửi Input UI.
+- [ ] M09-T09: Interrupt UI.
+- [ ] M09-T10: Terminate UI.
+- [ ] M09-T11: Hiển thị Output.
+- [ ] M09-T12: Hiển thị Approval UI.
+- [ ] M09-T13: Xử lý loading và error state.
+- [ ] M09-T14: Chống request polling chồng nhau.
+
+Deliverable:
+
+- Sidebar điều khiển được toàn bộ chức năng chính.
+
+Acceptance criteria:
+
+- Có thể tạo session.
+- Có thể gửi prompt.
+- Hiển thị output.
+- Có thể interrupt và terminate.
+- Hiển thị trạng thái Agent.
+
+## M10 – Output Synchronization
+
+**Mục tiêu:** Đồng bộ output giữa máy A và Google Sheets.
+
+Tasks:
+
+- [ ] M10-T01: Xây dựng Output Collector.
+- [ ] M10-T02: Xây dựng Output Buffer.
+- [ ] M10-T03: Batch output events.
+- [ ] M10-T04: Xây dựng Apps Script sync endpoint.
+- [ ] M10-T05: Xây dựng sequence tracking.
+- [ ] M10-T06: Xây dựng checkpoint.
+- [ ] M10-T07: Chống duplicate events.
+- [ ] M10-T08: Resume sync khi mất kết nối.
+- [ ] M10-T09: Giới hạn payload size.
+- [ ] M10-T10: Xử lý output lớn.
+- [ ] M10-T11: Tối ưu số lần đọc/ghi Sheets.
+
+Deliverable:
+
+- Output đồng bộ ổn định.
+
+Acceptance criteria:
+
+- Output đúng thứ tự.
+- Không mất output khi reconnect.
+- Không ghi trùng event.
+- Không gửi request cho từng dòng output.
+
+## M11 – Security and Approval
+
+**Mục tiêu:** Bảo vệ hệ thống và kiểm soát hành động AI.
+
+Tasks:
+
+- [ ] M11-T01: Tạo shared-secret authentication.
+- [ ] M11-T02: Xây dựng secret rotation.
+- [ ] M11-T03: Validate request payload.
+- [ ] M11-T04: Validate host ID.
+- [ ] M11-T05: Project whitelist.
+- [ ] M11-T06: Command allowlist.
+- [ ] M11-T07: Approval workflow.
+- [ ] M11-T08: Reject unauthorized command.
+- [ ] M11-T09: Chống replay command.
+- [ ] M11-T10: Audit log.
+- [ ] M11-T11: Không log secret hoặc dữ liệu nhạy cảm.
+- [ ] M11-T12: Giới hạn kích thước request.
+- [ ] M11-T13: Kiểm soát quyền thực thi process.
