@@ -1,17 +1,15 @@
 """Approval workflow (M11): approve/deny sensitive actions before they run.
 
-Two approval surfaces:
+Two approval surfaces, both answered with /ok or /no:
 1. Command-level: AgentCore can require approval for configured sensitive
-   actions (APPROVE_ACTIONS) before dispatching. The command stays CLAIMED
-   while its approval is PENDING; when machine B writes APPROVED/DENIED to
-   the APPROVALS sheet, the agent re-checks and finishes or aborts.
+   actions (approve_actions) before dispatching. The command is parked while
+   its approval is PENDING.
 2. Provider-level: Codex app-server asks for command/file-change approvals
    mid-turn (spike s6). Those flow through ProviderEvent(kind="approval_request")
    and are answered via SessionManager.approve / provider.resolve_approval.
 
-Audit: every decision is written to the approvals table (SQLite truth) and
-mirrored to the APPROVALS sheet, so machine B always sees history (M11
-"có lịch sử người thực hiện thao tác").
+Every decision is written to the approvals table (SQLite truth) and mirrored
+to the sheet.
 """
 
 from __future__ import annotations
@@ -31,10 +29,6 @@ STATUS_PENDING = "PENDING"
 STATUS_APPROVED = "APPROVED"
 STATUS_DENIED = "DENIED"
 STATUS_TIMEOUT = "TIMEOUT"
-
-# Commands that require approval before execution (sensitive action detection).
-# Everything else runs immediately — whitelist gates already block unknown projects.
-DEFAULT_SENSITIVE_ACTIONS: tuple[str, ...] = ()
 
 _OutputSink = Callable[[str, str, str], None]
 
@@ -104,12 +98,14 @@ class ApprovalManager:
         """Register a provider-level (mid-turn) approval — B5.
 
         Codex asks mid-turn; nothing else created a row for it, so /ok /no
-        and the sheet had nothing to decide on. One row per provider request.
+        had nothing to decide on. One row per provider request. Request ids
+        restart with the app-server, hence the session in the lookup.
         """
         existing = self.db.one(
             """SELECT approval_id FROM approvals
-               WHERE provider_approval_id = ? AND host_id = ? AND status = ?""",
-            (provider_approval_id, self.host_id, STATUS_PENDING),
+               WHERE provider_approval_id = ? AND session_id = ? AND host_id = ?
+                 AND status = ?""",
+            (provider_approval_id, session_id, self.host_id, STATUS_PENDING),
         )
         if existing is not None:
             return str(existing["approval_id"])
@@ -132,13 +128,13 @@ class ApprovalManager:
             (command_id, self.host_id, STATUS_PENDING),
         )
 
-    def decide_from_sheet(
+    def decide(
         self,
         approval_id: str,
         decision: str,
         decided_by: str = "",
     ) -> str | None:
-        """Apply a machine-B decision written to the APPROVALS sheet.
+        """Apply a machine-B decision to a pending approval.
 
         Returns the resulting status when a transition happened, else None.
         """
@@ -163,8 +159,9 @@ class ApprovalManager:
         )
         return final
 
-    def expire_timeouts(self) -> list[sqlite3.Row]:
-        """Mark PENDING approvals older than timeout as TIMEOUT. Returns them."""
+    def expire_timeouts(self, everything: bool = False) -> list[sqlite3.Row]:
+        """Mark PENDING approvals older than timeout as TIMEOUT. Returns them.
+        `everything` ignores the age (boot: nothing is waiting anymore)."""
         now = time.time()
         cutoff = datetime.fromtimestamp(now - self.timeout_seconds, tz=UTC).isoformat()
         provider_cutoff = datetime.fromtimestamp(
@@ -173,8 +170,8 @@ class ApprovalManager:
         rows = self.db.query(
             """SELECT * FROM approvals
                WHERE host_id = ? AND status = ?
-                 AND created_at < CASE WHEN provider_approval_id = '' THEN ? ELSE ? END""",
-            (self.host_id, STATUS_PENDING, cutoff, provider_cutoff),
+                 AND (? OR created_at < CASE WHEN provider_approval_id = '' THEN ? ELSE ? END)""",
+            (self.host_id, STATUS_PENDING, everything, cutoff, provider_cutoff),
         )
         for row in rows:
             self.db.execute(
@@ -185,7 +182,7 @@ class ApprovalManager:
         return rows
 
     def audit(self, approval_id: str, text: str) -> None:
-        """Human-readable audit line into the event stream (visible in Sidebar)."""
+        """Human-readable audit line into the event stream."""
         if self._on_event is not None:
             row = self.get(approval_id)
             sid = row["session_id"] if row else ""

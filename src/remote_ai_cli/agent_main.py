@@ -8,19 +8,19 @@ this file only assembles it.
 from __future__ import annotations
 
 import logging
+import os
 import signal
 from contextlib import suppress
 
 from remote_ai_cli.agent_core import AgentCore
-from remote_ai_cli.command_reader import CommandReader
+from remote_ai_cli.apps_script_client import AppsScriptClient
 from remote_ai_cli.config import PROJECT_ROOT, AppConfig, load_config
 from remote_ai_cli.db import Database
 from remote_ai_cli.logging_setup import setup_logging
 from remote_ai_cli.projects import ProjectRegistry
 from remote_ai_cli.providers.base import SessionProvider
 from remote_ai_cli.session_manager import SessionManager, attach_approval_recorder
-from remote_ai_cli.sheets_client import SheetsClient
-from remote_ai_cli.transport import SheetsAPIAdapter
+from remote_ai_cli.transport_apps_script import AppsScriptTransport
 
 logger = logging.getLogger(__name__)
 
@@ -48,40 +48,23 @@ def build_providers(cfg: AppConfig) -> dict[str, SessionProvider]:
             sandbox=cx.sandbox,
             model=cx.model,
             startup_timeout=cx.startup_timeout_seconds,
-            approval_timeout=cx.approval_timeout_seconds,
         )
     return providers
 
 
-def build_transport(cfg: AppConfig) -> object:
-    """S3: Apps Script Web App transport when configured; legacy Sheets API
-    otherwise (kept until S3-7 removes it)."""
-    if cfg.apps_script.url:
-        import os
-
-        from remote_ai_cli.apps_script_client import AppsScriptClient
-        from remote_ai_cli.transport_apps_script import AppsScriptTransport
-
-        token = os.environ.get("RAI_AGENT_TOKEN", "")
-        client = AppsScriptClient(
-            url=cfg.apps_script.url,
-            token=token,
-            host_id=cfg.host.id,
-            timeout=cfg.apps_script.request_timeout_seconds,
-            max_retries=cfg.apps_script.max_retries,
-        )
-        return AppsScriptTransport(
-            client=client,
-            host_id=cfg.host.id,
-            max_output_rows_per_sync=cfg.polling.max_rows_per_flush,
-        )
-    sheets = SheetsClient(cfg.spreadsheet_id, cfg.credentials_path)
-    commands = CommandReader(
-        sheets,
+def build_transport(cfg: AppConfig) -> AppsScriptTransport:
+    client = AppsScriptClient(
+        url=cfg.apps_script.url,
+        token=os.environ.get("RAI_AGENT_TOKEN", ""),
         host_id=cfg.host.id,
-        command_ttl_seconds=cfg.agent.command_ttl_seconds,
+        timeout=cfg.apps_script.request_timeout_seconds,
+        max_retries=cfg.apps_script.max_retries,
     )
-    return SheetsAPIAdapter(reader=commands, sheets=sheets)
+    return AppsScriptTransport(
+        client=client,
+        host_id=cfg.host.id,
+        max_output_rows_per_sync=cfg.polling.max_rows_per_flush,
+    )
 
 
 def main() -> None:
@@ -99,7 +82,7 @@ def main() -> None:
 
     transport = build_transport(cfg)
 
-    core = AgentCore(cfg=cfg, transport=transport, db=db)  # type: ignore[arg-type]
+    core = AgentCore(cfg=cfg, transport=transport, db=db)
     # Session events flow through AgentCore.emit_event (SQLite first, then batch).
     manager = SessionManager(
         cfg=cfg,
@@ -125,20 +108,16 @@ def main() -> None:
     signal.signal(signal.SIGINT, _handle_signal)
     signal.signal(signal.SIGTERM, _handle_signal)
 
-    if not transport.health_check():  # type: ignore[attr-defined]
-        logger.error(
-            "Health check failed — check RAI_WEBAPP_URL / RAI_AGENT_TOKEN "
-            "(or legacy Sheets credentials)"
-        )
+    if not transport.health_check():
+        logger.error("Health check failed — check RAI_WEBAPP_URL / RAI_AGENT_TOKEN")
         raise SystemExit(1)
 
-    # Web App transport only: the legacy Sheets API path has no layout setup.
-    if setup_layout := getattr(transport, "setup_layout", None):
-        setup_layout()
+    transport.setup_layout()
 
     try:
         core.run()
     finally:
+        core.shutdown()
         # S1-5 (B7): one output path — the events table is the buffer;
         # a final flush ships whatever is left. No OutputWriter, no dupes.
         logger.info("Final event flush")
