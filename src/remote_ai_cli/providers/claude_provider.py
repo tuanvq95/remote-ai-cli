@@ -91,15 +91,19 @@ class ClaudeProvider:
 
     # --- SessionProvider API --------------------------------------------------
 
-    def start(self, session_id: str, cwd: str) -> ProviderSession:
+    def start(
+        self, session_id: str, cwd: str, resume: str | None = None, mode: str = ""
+    ) -> ProviderSession:
         with self._lock:
             existing = self._sessions.get(session_id)
             if existing is not None and existing.handle is not None and existing.alive():
                 return existing.handle
-            proc = _ClaudeSessionProc(self._exe, cwd, self._build_args(resume=None))
+            # B8/M12: when a provider session id is known (agent restarted),
+            # `--resume` reattaches to the conversation instead of losing it.
+            proc = _ClaudeSessionProc(self._exe, cwd, self._build_args(resume=resume, mode=mode))
             handle = ProviderSession(session_id=session_id, provider=self.name, cwd=cwd)
-            self._sessions[session_id] = proc
             proc.start(handle)
+            self._sessions[session_id] = proc
             # Wait until CLI emits the init system event (process is ready).
             deadline = time.monotonic() + self._startup_timeout
             while time.monotonic() < deadline:
@@ -110,6 +114,9 @@ class ClaudeProvider:
                     handle.last_error = proc.exit_reason or "claude exited during startup"
                     break
                 time.sleep(0.05)
+            # The CLI may stay silent until the first prompt: alive means ready.
+            if handle.status == ProviderStatus.CREATING and proc.alive():
+                handle.status = ProviderStatus.IDLE
             return handle
 
     def send_prompt(self, session: ProviderSession, prompt: str) -> None:
@@ -149,7 +156,7 @@ class ClaudeProvider:
 
     # --- internals ---------------------------------------------------------------
 
-    def _build_args(self, resume: str | None) -> list[str]:
+    def _build_args(self, resume: str | None, mode: str = "") -> list[str]:
         args = [
             self._exe,
             "--input-format",
@@ -160,8 +167,9 @@ class ClaudeProvider:
         ]
         if resume:
             args += ["--resume", resume]
-        if self._permission_mode:
-            args += ["--permission-mode", self._permission_mode]
+        permission_mode = mode or self._permission_mode
+        if permission_mode:
+            args += ["--permission-mode", permission_mode]
         if self._allowed_tools:
             args += ["--allowedTools", " ".join(self._allowed_tools)]
         return args
@@ -198,9 +206,12 @@ class _ClaudeSessionProc:
 
     def start(self, handle: ProviderSession) -> None:
         self.handle = handle
+        # Never fall back to the agent's own directory: it holds .env.
+        if not os.path.isdir(self._cwd):
+            raise FileNotFoundError(f"working dir does not exist: {self._cwd}")
         self._proc = subprocess.Popen(
             self._args,
-            cwd=self._cwd if os.path.isdir(self._cwd) else None,
+            cwd=self._cwd,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -332,7 +343,6 @@ class _ClaudeSessionProc:
             return
 
         if etype == "result":
-            self.turn_running = False
             is_error = bool(ev.get("is_error"))
             text = str(ev.get("result") or "")
             reason = ev.get("terminal_reason") or ev.get("subtype") or ""

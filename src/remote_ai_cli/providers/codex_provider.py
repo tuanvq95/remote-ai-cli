@@ -115,19 +115,25 @@ class CodexProvider:
 
     # --- SessionProvider API --------------------------------------------------
 
-    def start(self, session_id: str, cwd: str) -> ProviderSession:
+    def start(
+        self, session_id: str, cwd: str, resume: str | None = None, mode: str = ""
+    ) -> ProviderSession:
         server = self._ensure_server()
         handle = ProviderSession(session_id=session_id, provider=self.name, cwd=cwd)
-        handle.provider_session_id = self._threads.get(session_id)
+        # B8/M12: the caller (SessionManager._resume) passes the persisted
+        # provider session id; in-memory map is a fallback within one process.
+        handle.provider_session_id = resume or self._threads.get(session_id) or None
         params: dict[str, Any] = {"cwd": cwd, "approvalPolicy": self._approval_policy}
-        if self._sandbox:
-            params["sandbox"] = self._sandbox
+        if mode or self._sandbox:
+            params["sandbox"] = mode or self._sandbox
         if self._model:
             params["model"] = self._model
         try:
             if handle.provider_session_id:
                 # Recovery path (M12): reattach to the existing thread.
-                result = server.request("thread/resume", {"threadId": handle.provider_session_id})
+                result = server.request(
+                    "thread/resume", {"threadId": handle.provider_session_id, **params}
+                )
             else:
                 result = server.request("thread/start", params)
             thread = (result or {}).get("thread") or {}
@@ -212,6 +218,9 @@ class _CodexServer:
         # threadId -> current turnId (for interrupt)
         self._turns: dict[str, str] = {}
         self._turns_lock = threading.Lock()
+        # str(id) -> original JSON-RPC id of a pending server request: the
+        # reply must echo the id with its original type.
+        self._server_ids: dict[str, str | int] = {}
         self.ready = threading.Event()
         self.exit_reason = ""
 
@@ -329,7 +338,7 @@ class _CodexServer:
     def respond(self, jsonrpc_id: str, result: dict[str, Any]) -> None:
         """Answer a server->client approval request."""
         try:
-            self._send({"id": jsonrpc_id, "result": result})
+            self._send({"id": self._server_ids.pop(jsonrpc_id, jsonrpc_id), "result": result})
         except Exception as exc:
             logger.warning("codex approval response failed: %s", exc)
 
@@ -433,6 +442,7 @@ class _CodexServer:
             self._send({"id": req_id, "result": {}})
             return
         session_id = str(params.get("threadId") or "")
+        self._server_ids[str(req_id)] = req_id
         entry = self._entry_for_thread(session_id)
         if entry is None:
             self.respond(str(req_id), {"decision": "decline"})
@@ -486,10 +496,8 @@ class _CodexServer:
             if turn.get("id") and handle.provider_session_id:
                 self.set_current_turn(handle.provider_session_id, str(turn["id"]))
         elif method == "item/agentMessage/delta":
-            delta = str(params.get("delta") or "")
-            if delta:
-                handle.status = ProviderStatus.RUNNING
-                self._invoke(entry, ProviderEvent(kind="text", text=delta))
+            # Text is taken once, from item/completed; deltas would duplicate it.
+            handle.status = ProviderStatus.RUNNING
         elif method == "item/completed":
             self._handle_item_completed(entry, params.get("item") or {})
         elif method == "turn/completed":
