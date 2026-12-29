@@ -28,8 +28,6 @@ def make_cfg(claude_enabled: bool = True, codex_enabled: bool = True) -> AppConf
             ),
             codex=CodexConfig(enabled=codex_enabled),
         ),
-        spreadsheet_id="x",
-        credentials_path="x",
     )
 
 
