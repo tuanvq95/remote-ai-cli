@@ -700,3 +700,260 @@ Tasks:
 - [ ] M11-T11: Không log secret hoặc dữ liệu nhạy cảm.
 - [ ] M11-T12: Giới hạn kích thước request.
 - [ ] M11-T13: Kiểm soát quyền thực thi process.
+
+Deliverable:
+
+- Security layer và approval workflow.
+
+Acceptance criteria:
+
+- Request không hợp lệ bị từ chối.
+- Chỉ project được whitelist mới được phép chạy.
+- Command nguy hiểm cần approval.
+- Không lưu secret trong source code.
+
+## M12 – Recovery and Reliability
+
+**Mục tiêu:** Đảm bảo hệ thống hoạt động ổn định.
+
+Tasks:
+
+- [ ] M12-T01: Xây dựng reconnect mechanism.
+- [ ] M12-T02: Xây dựng exponential backoff.
+- [ ] M12-T03: Xây dựng command expiration.
+- [ ] M12-T04: Xây dựng idempotency.
+- [ ] M12-T05: Xử lý uncertain command state.
+- [ ] M12-T06: Khôi phục session metadata.
+- [ ] M12-T07: Phát hiện orphan process.
+- [ ] M12-T08: Phục hồi output checkpoint.
+- [ ] M12-T09: Xử lý Apps Script quota errors.
+- [ ] M12-T10: Xử lý Web App timeout.
+- [ ] M12-T11: Giới hạn retry.
+- [ ] M12-T12: Kiểm tra data consistency.
+
+Deliverable:
+
+- Agent có khả năng tự phục hồi.
+
+Acceptance criteria:
+
+- Agent tự reconnect.
+- Không mất command đã lưu local.
+- Không thực thi trùng command.
+- Có thể tiếp tục đồng bộ sau khi mất mạng.
+
+## M13 – Windows Deployment
+
+**Mục tiêu:** Triển khai Agent trên máy A.
+
+Tasks:
+
+- [ ] M13-T01: Xây dựng startup script.
+- [ ] M13-T02: Thiết lập cấu hình production.
+- [ ] M13-T03: Thiết lập Windows Task Scheduler.
+- [ ] M13-T04: Chạy Agent dưới logged-in user.
+- [ ] M13-T05: Thiết lập working directory.
+- [ ] M13-T06: Kiểm tra Claude Code environment.
+- [ ] M13-T07: Kiểm tra Codex environment.
+- [ ] M13-T08: Thiết lập log rotation.
+- [ ] M13-T09: Thiết lập backup SQLite.
+- [ ] M13-T10: Kiểm tra restart sau reboot.
+- [ ] M13-T11: Viết deployment guide.
+
+Deliverable:
+
+- Agent có thể chạy tự động trên Windows.
+
+Acceptance criteria:
+
+- Agent tự khởi động khi user đăng nhập.
+- Có thể chạy AI terminal tương tác.
+- Không yêu cầu mở port inbound trên máy A.
+- Có log và backup.
+
+## M14 – Testing and Documentation
+
+**Mục tiêu:** Kiểm thử toàn hệ thống và hoàn thiện tài liệu.
+
+Tasks:
+
+- [ ] M14-T01: Unit tests.
+- [ ] M14-T02: Repository tests.
+- [ ] M14-T03: Apps Script API tests.
+- [ ] M14-T04: Agent HTTP integration tests.
+- [ ] M14-T05: Terminal Manager tests.
+- [ ] M14-T06: Claude integration tests.
+- [ ] M14-T07: Codex integration tests.
+- [ ] M14-T08: Session lifecycle tests.
+- [ ] M14-T09: Output synchronization tests.
+- [ ] M14-T10: Security tests.
+- [ ] M14-T11: Network interruption tests.
+- [ ] M14-T12: Restart and recovery tests.
+- [ ] M14-T13: End-to-end tests.
+- [ ] M14-T14: User guide.
+- [ ] M14-T15: Troubleshooting guide.
+
+Deliverable:
+
+- Bản MVP hoàn chỉnh.
+- Tài liệu cài đặt và sử dụng.
+- Bộ test cơ bản.
+
+Acceptance criteria:
+
+- Claude Code hoạt động end-to-end.
+- Codex hoạt động end-to-end.
+- Sidebar điều khiển được session.
+- Output hiển thị đúng.
+- Hệ thống phục hồi sau mất mạng.
+- Không cần Google Cloud Service riêng.
+
+---
+
+# 6. Recommended Project Structure
+
+## 6.1. Python Agent
+
+```text
+remote-ai-controller/
+│
+├── src/
+│   └── remote_ai/
+│       ├── main.py
+│       ├── core/
+│       │   ├── agent.py
+│       │   ├── dispatcher.py
+│       │   └── lifecycle.py
+│       │
+│       ├── providers/
+│       │   ├── base.py
+│       │   ├── claude/
+│       │   │   └── provider.py
+│       │   └── codex/
+│       │       └── provider.py
+│       │
+│       ├── terminal/
+│       │   ├── manager.py
+│       │   └── process.py
+│       │
+│       ├── transport/
+│       │   ├── apps_script_client.py
+│       │   ├── protocol.py
+│       │   └── retry.py
+│       │
+│       ├── storage/
+│       │   ├── database.py
+│       │   ├── models.py
+│       │   ├── repositories/
+│       │   └── migrations/
+│       │
+│       ├── security/
+│       │   ├── authentication.py
+│       │   └── validator.py
+│       │
+│       └── utils/
+│
+├── tests/
+├── config/
+├── scripts/
+├── requirements.txt
+├── .env.example
+└── README.md
+```
+
+## 6.2. Google Apps Script
+
+```text
+remote-ai-sheets/
+│
+├── Code.gs
+├── Menu.gs
+│
+├── Api/
+│   ├── WebAppApi.gs
+│   ├── SidebarApi.gs
+│   └── Response.gs
+│
+├── Services/
+│   ├── CommandService.gs
+│   ├── SessionService.gs
+│   ├── OutputService.gs
+│   ├── HostService.gs
+│   └── ApprovalService.gs
+│
+├── Security/
+│   └── Authentication.gs
+│
+├── Storage/
+│   ├── SpreadsheetRepository.gs
+│   └── Schema.gs
+│
+└── UI/
+    ├── Sidebar.html
+    ├── Styles.html
+    └── Scripts.html
+```
+
+---
+
+# 7. Python Dependencies
+
+| Package | Purpose |
+|---|---|
+| requests hoặc httpx | HTTPS communication với Apps Script |
+| pywinpty | Windows terminal / ConPTY |
+| aiosqlite | SQLite async |
+| pydantic | Data validation |
+| pydantic-settings | Configuration |
+| pyyaml | YAML configuration |
+| structlog | Structured logging |
+| pytest | Unit testing |
+| pytest-asyncio | Async testing |
+| ruff | Linting và formatting |
+
+Không cần:
+
+- google-api-python-client
+- google-auth
+- google-auth-httplib2
+- Service Account JSON credentials
+
+---
+
+# 8. Important Technical Constraints
+
+## 8.1. Apps Script limitations
+
+Apps Script không phải backend server chuyên dụng.
+
+Cần thiết kế để tránh:
+
+- Quá nhiều request.
+- Quá nhiều lần ghi Spreadsheet.
+- Request payload quá lớn.
+- Thời gian thực thi vượt giới hạn.
+- Polling chồng nhau.
+- Quá nhiều execution đồng thời.
+
+Giải pháp:
+
+- Batch read/write.
+- Giới hạn output mỗi batch.
+- Có sequence number.
+- Có checkpoint.
+- Có exponential backoff.
+- Có giới hạn số command xử lý mỗi lần poll.
+
+## 8.2. Command consistency
+
+Google Sheets không hỗ trợ transaction và atomic compare-and-swap như database chuyên dụng.
+
+Vì vậy:
+
+- Chỉ có một Python Agent xử lý mỗi `host_id`.
+- SQLite là nơi quyết định trạng thái thực thi.
+- Command phải có UUID.
+- Có idempotency key.
+- Có claim owner.
+- Có timeout và expiration.
+- Không retry mù các lệnh có thể đã được thực thi.
