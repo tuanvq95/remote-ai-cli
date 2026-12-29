@@ -1,6 +1,6 @@
 """AppsScriptTransport (S3-2): the v3.0 Transport implementation.
 
-Replaces SheetsAPIAdapter for production: commands, output, sessions and
+Commands, output, sessions and
 heartbeat go through the Apps Script Web App (doPost), never through the
 Google Sheets API. Approval decisions are typed commands (/ok, /no).
 
@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from datetime import datetime
 from typing import Any
 
 from remote_ai_cli.apps_script_client import AppsScriptClient, AppsScriptError
@@ -69,6 +70,15 @@ def classify_typed(text: str) -> tuple[str, dict[str, Any]]:
     return "CONTROL", {"name": name, "args": args, **payload}
 
 
+def _age(created: Any, now: Any) -> float:
+    """Seconds between two server timestamps, so machine A's clock is irrelevant."""
+    try:
+        delta = datetime.fromisoformat(str(now)) - datetime.fromisoformat(str(created))
+    except (ValueError, TypeError):
+        return 0.0
+    return delta.total_seconds()
+
+
 class AppsScriptTransport:
     def __init__(
         self,
@@ -105,6 +115,7 @@ class AppsScriptTransport:
                     action=action,
                     payload=payload,
                     ref=row.get("row_id"),
+                    age_seconds=_age(row.get("created_at"), result.get("server_time")),
                 )
             )
         return commands
@@ -191,10 +202,6 @@ class AppsScriptTransport:
     def _queue_approval(self, item: dict[str, Any]) -> None:
         with self._lock:
             self._pending_approvals.append(item)
-
-    def poll_approval_decisions(self) -> list[tuple[str, str, str, str]]:
-        # Decisions are typed commands (/ok, /no); there is nothing to sweep.
-        return []
 
     # --- housekeeping -------------------------------------------------------------------------
 

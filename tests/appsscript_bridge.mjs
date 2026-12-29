@@ -16,7 +16,14 @@ function makeSheet(name) {
   const read = (r, c) => (cells[r - 1] && cells[r - 1][c - 1]) ?? '';
   const write = (r, c, v) => {
     if (r > maxRows) throw new Error('row out of range');
-    (cells[r - 1] ??= [])[c - 1] = typeof v === 'string' && v.startsWith("'") ? v.slice(1) : v;
+    // Like Sheets: a leading ' means plain text, anything else may be converted.
+    let stored = v;
+    if (typeof v === 'string') {
+      if (v.startsWith("'")) stored = v.slice(1);
+      else if (/^\d+(\.\d+)?%$/.test(v)) stored = parseFloat(v) / 100;
+      else if (/^\d+[/-]\d+$/.test(v)) stored = new Date(0);
+    }
+    (cells[r - 1] ??= [])[c - 1] = stored;
   };
   const lastRow = () => {
     for (let i = cells.length; i > 0; i--) {
@@ -43,14 +50,14 @@ function makeSheet(name) {
         return self;
       },
     };
-    for (const m of ['merge', 'setNumberFormat', 'setBorder', 'setWrap', 'setVerticalAlignment']) self[m] = () => self;
+    for (const m of ['merge', 'setNumberFormat', 'setBorder', 'setWrap', 'setVerticalAlignment', 'breakApart']) self[m] = () => self;
     return self;
   };
   const sheet = {
     getName: () => name,
     getRange: (a, b, c, d) => (typeof a === 'string' ? range(2, 6) : range(a, b, c, d)),
     getDataRange: () => {
-      const width = Math.max(1, ...cells.map((line) => (line ?? []).length));
+      const width = Math.max(1, ...Array.from(cells, (line) => (line ?? []).length));
       return range(1, 1, Math.max(1, lastRow()), width);
     },
     getLastRow: lastRow,
@@ -60,6 +67,9 @@ function makeSheet(name) {
     clearContents: () => (cells.length = 0),
     hideSheet: () => {},
     showSheet: () => {},
+    showColumns: () => {},
+    deleteRow: (row) => (cells.splice(row - 1, 1), (maxRows -= 1)),
+    insertColumnBefore: (column) => cells.forEach((line) => line.splice(column - 1, 0, '')),
     getMaxColumns: () => 26,
     hideColumns: () => {},
     setColumnWidth: () => {},
@@ -100,7 +110,7 @@ ctx.setupRai();
 const ui = () => sheets['Điều khiển'];
 const edit = (row, column, value) => {
   const range = ui().getRange(row, column);
-  range.setValue(value);
+  range.setValue("'" + value); // the input box is formatted as plain text
   ctx.onEdit({ range, value });
 };
 
@@ -110,6 +120,9 @@ const handlers = {
     edit(2, 6, text);
   },
   note: ({ row, value }) => edit(row, 9, value),
+  deleteRow: ({ row }) => void ui().deleteRow(row),
+  insertColumn: ({ column }) => void ui().insertColumnBefore(column),
+  addSheet: ({ name }) => void spreadsheet.insertSheet(name),
   cell: ({ row, column, value }) => {
     const range = ui().getRange(row, column);
     if (value !== undefined) range.setValue(value);
