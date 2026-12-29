@@ -42,8 +42,6 @@ def make_cfg(root_dirs: list[str] | None = None) -> AppConfig:
             project_root_dirs=root_dirs or [],
             claude=ClaudeConfig(),
         ),
-        spreadsheet_id="x",
-        credentials_path="x",
     )
 
 
@@ -294,10 +292,43 @@ def test_reconcile_boot_marks_sessions_error(db, allowed_project, events) -> Non
         mgr.send_prompt(sid, "re-run me")
 
 
-def test_list_sessions_excludes_closed(db, allowed_project, events) -> None:
-    mgr, _ = make_manager(db, events)
-    s1 = mgr.create("proj-a", "claude")
-    s2 = mgr.create("proj-a", "claude")
-    mgr.terminate(s1)
-    listed = mgr.list_sessions()
-    assert [r["session_id"] for r in listed] == [s2]
+def test_provider_start_error_leaves_no_session(db, allowed_project, events) -> None:
+    """A CLI that dies at startup is a failed /new with its reason, not a session."""
+    mgr, prov = make_manager(db, events)
+
+    def start(session_id: str, cwd: str) -> ProviderSession:
+        return ProviderSession(
+            session_id, "claude", cwd, status=ProviderStatus.ERROR, last_error="not logged in"
+        )
+
+    prov.start = start  # type: ignore[method-assign]
+    with pytest.raises(SessionError, match="not logged in"):
+        mgr.create("proj-a", "claude")
+    assert db.query("SELECT * FROM sessions") == []
+
+
+def test_failed_send_does_not_leave_session_running(db, allowed_project, events) -> None:
+    mgr, prov = make_manager(db, events)
+    sid = mgr.create("proj-a", "claude")
+
+    def send(session: ProviderSession, prompt: str) -> None:
+        raise RuntimeError("dead")
+
+    prov.send_prompt = send  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError):
+        mgr.send_prompt(sid, "x", ref="c1")
+    assert mgr.status(sid)["status"] == ST_IDLE
+    assert not mgr.is_pending("c1")
+
+
+def test_session_stays_running_while_prompts_are_queued(db, allowed_project, events) -> None:
+    mgr, prov = make_manager(db, events)
+    sid = mgr.create("proj-a", "claude")
+    mgr.send_prompt(sid, "a", ref="c1")
+    mgr.send_prompt(sid, "b", ref="c2")
+    handle = ProviderSession(sid, "claude", WORKDIR, status=ProviderStatus.ERROR)
+    failed = ProviderEvent(kind="result", text="boom", is_result=True, is_error=True)
+    prov.callbacks[sid](handle, failed)
+    assert mgr.status(sid)["status"] == "RUNNING"
+    prov.callbacks[sid](handle, failed)
+    assert mgr.status(sid)["status"] == ST_ERROR

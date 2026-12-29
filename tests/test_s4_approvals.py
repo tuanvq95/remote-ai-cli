@@ -9,6 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from fakes import FakeTransport
 from remote_ai_cli.agent_core import AgentCore
 from remote_ai_cli.approval_manager import STATUS_APPROVED, STATUS_DENIED, STATUS_PENDING
 from remote_ai_cli.config import (
@@ -85,48 +86,12 @@ def make_env(tmp_path: Path):
         polling=PollingConfig(),
         logging=LoggingConfig(),
         agent=AgentConfig(command_ttl_seconds=300),
-        spreadsheet_id="x",
-        credentials_path="x",
     )
     db = Database(tmp_path / "a.sqlite")
     db.execute(
         "INSERT INTO projects (project_id, host_id, name, working_dir, allowed) VALUES (?,?,?,?,?)",
         ("proj-a", "h1", "A", WORKDIR, 1),
     )
-
-    class FakeTransport:
-        def fetch_commands(self):
-            return []
-
-        def mark_claimed(self, ref):
-            pass
-
-        def mark_finished(self, ref, status, error=""):
-            pass
-
-        def append_output(self, rows):
-            pass
-
-        def mirror_host(self, row):
-            pass
-
-        def mirror_session(self, session_id, row):
-            pass
-
-        def mirror_approval_new(self, row):
-            pass
-
-        def mirror_approval_decided(self, approval_id, status, decided_by):
-            pass
-
-        def poll_approval_decisions(self):
-            return []
-
-        def health_check(self):
-            return True
-
-        def purge_output_rows(self, cutoff):
-            pass
 
     core = AgentCore(cfg=cfg, transport=FakeTransport(), db=db)
     events: list[tuple[str, str, str]] = []
