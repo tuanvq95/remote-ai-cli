@@ -1,7 +1,7 @@
 """SQLite persistence layer (M03).
 
-Tables mirror the Sheets protocol but are the agent's source of truth:
-Sheets is the transport; SQLite survives restarts and network loss (M12).
+The agent's source of truth: the sheet is only a view, SQLite survives
+restarts and network loss (M12).
 
 Key invariants (from main.md acceptance criteria):
 - No duplicate commands (UNIQUE on command_id).
@@ -68,7 +68,7 @@ CREATE TABLE IF NOT EXISTS commands (
     claimed_at  TEXT,
     finished_at TEXT,
     error       TEXT NOT NULL DEFAULT '',
-    sheet_row   INTEGER,                   -- row in COMMANDS sheet (status mirroring)
+    sheet_row   INTEGER,                   -- transport row id
     waiting_approval TEXT                   -- approval this WAITING_APPROVAL command parks on
 );
 CREATE INDEX IF NOT EXISTS idx_commands_poll
@@ -101,12 +101,6 @@ CREATE TABLE IF NOT EXISTS approvals (
     -- Links a command-level approval to a live provider (mid-turn) request,
     -- so one decision answers both (S4 / B5).
     provider_approval_id TEXT NOT NULL DEFAULT ''
-);
-
-CREATE TABLE IF NOT EXISTS sync_checkpoints (
-    channel     TEXT PRIMARY KEY,   -- e.g. 'events', 'commands'
-    last_seq    INTEGER NOT NULL DEFAULT 0,
-    updated_at  TEXT
 );
 """
 

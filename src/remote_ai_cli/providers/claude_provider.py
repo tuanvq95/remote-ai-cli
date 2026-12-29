@@ -8,7 +8,7 @@ Built on verified spike findings (spikes/s3-claude-headless/SPIKE_REPORT.md):
   resume is only needed when the process died (recovery path).
 - Interrupt = `{"type":"control_request",...,"subtype":"interrupt"}` on stdin.
 - Binary pipes mandatory on Windows; read via read1() and split lines.
-- stdout carries JSON events; stderr is diagnostics only (log stream).
+- stdout carries JSON events; stderr is diagnostics only (kept for exit errors).
 
 Threading model: per-session worker thread consumes the event stream and
 invokes the event callback. send_prompt/interrupt/close enqueue on stdin,
@@ -20,11 +20,11 @@ from __future__ import annotations
 import json
 import logging
 import os
-import queue
 import shutil
 import subprocess
 import threading
 import time
+from contextlib import suppress
 from typing import Any
 
 from remote_ai_cli.providers.base import (
@@ -33,6 +33,7 @@ from remote_ai_cli.providers.base import (
     ProviderSession,
     ProviderStatus,
 )
+from remote_ai_cli.providers.process import StderrTail, stop_process
 
 logger = logging.getLogger(__name__)
 
@@ -110,6 +111,7 @@ class ClaudeProvider:
                 if proc.init_seen.is_set():
                     break
                 if not proc.alive():
+                    proc.wait_reader()  # it sets exit_reason
                     handle.status = ProviderStatus.ERROR
                     handle.last_error = proc.exit_reason or "claude exited during startup"
                     break
@@ -135,6 +137,7 @@ class ClaudeProvider:
         proc = self._sessions.get(session.session_id)
         if proc is None or not proc.alive():
             return
+        proc.interrupted = proc.turn_active
         request_id = f"interrupt-{session.session_id}-{int(time.time() * 1000)}"
         proc.enqueue(_interrupt_request(request_id))
 
@@ -189,17 +192,17 @@ class _ClaudeSessionProc:
         self._cwd = cwd
         self._args = args
         self._proc: subprocess.Popen[bytes] | None = None
-        self._out_queue: queue.Queue[dict[str, Any] | None] = queue.Queue()
+        self._stderr: StderrTail | None = None
         self._worker: threading.Thread | None = None
         self.init_seen = threading.Event()
         self.handle: ProviderSession | None = None
         self._callback: EventCallback | None = None
-        self._lock = threading.Lock()
+        # The main thread and the reader thread both write to stdin.
+        self._write_lock = threading.Lock()
         self.exit_reason = ""
-        self._turn_done = threading.Event()
-        self._turn_done.set()
         self._queue_lock = threading.Lock()
         self.turn_active = False
+        self.interrupted = False
         self._pending_prompts: list[str] = []
 
     # --- lifecycle ---------------------------------------------------------
@@ -216,21 +219,21 @@ class _ClaudeSessionProc:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
+        assert self._proc.stderr is not None
+        self._stderr = StderrTail(self._proc.stderr)
         self._worker = threading.Thread(target=self._run, daemon=True)
         self._worker.start()
+
+    def wait_reader(self) -> None:
+        if self._worker is not None:
+            self._worker.join(timeout=5)
 
     def alive(self) -> bool:
         return self._proc is not None and self._proc.poll() is None
 
     def stop(self) -> None:
-        if self._proc is not None and self._proc.poll() is None:
-            try:
-                self._proc.terminate()
-                self._proc.wait(timeout=5)
-            except Exception:
-                if self._proc is not None and self._proc.poll() is None:
-                    self._proc.kill()
-        self._out_queue.put(None)
+        if self._proc is not None:
+            stop_process(self._proc)
 
     def set_callback(self, callback: EventCallback) -> None:
         self._callback = callback
@@ -239,8 +242,9 @@ class _ClaudeSessionProc:
         if self._proc is None or self._proc.stdin is None:
             raise RuntimeError("claude process not started")
         data = (json.dumps(message) + "\n").encode("utf-8")
-        self._proc.stdin.write(data)
-        self._proc.stdin.flush()
+        with self._write_lock:
+            self._proc.stdin.write(data)
+            self._proc.stdin.flush()
 
     def _send_next_prompt(self) -> None:
         """Deliver the next queued prompt, or end the turn if none remain.
@@ -252,9 +256,11 @@ class _ClaudeSessionProc:
         with self._queue_lock:
             if not self._pending_prompts:
                 self.turn_active = False
-                self._turn_done.set()
                 return
             prompt = self._pending_prompts.pop(0)
+        if self.handle is not None:
+            # Also clears the ERROR left by a failed turn: this is a new one.
+            self.handle.status = ProviderStatus.RUNNING
         try:
             self.enqueue(_user_message(prompt))
         except Exception as exc:
@@ -262,7 +268,6 @@ class _ClaudeSessionProc:
             with self._queue_lock:
                 self._pending_prompts.clear()
                 self.turn_active = False
-            self._turn_done.set()
             if self.handle is not None:
                 self.handle.status = ProviderStatus.ERROR
                 self.handle.last_error = self.exit_reason
@@ -296,28 +301,21 @@ class _ClaudeSessionProc:
             self.exit_reason = f"reader error: {exc}"
             logger.warning("claude reader thread error: %s", exc)
         finally:
-            code = self._proc.poll() if self._proc else None
-            self.exit_reason = self.exit_reason or f"claude process exited (code={code})"
+            # stdout is closed, so the process is exiting: reap it for the code.
+            code: int | None = None
+            with suppress(subprocess.TimeoutExpired):
+                code = self._proc.wait(timeout=5)
+            err = self._stderr.text() if self._stderr is not None else ""
+            self.exit_reason = self.exit_reason or (
+                f"claude process exited (code={code})" + (f": {err}" if err else "")
+            )
             with self._queue_lock:
                 self._pending_prompts.clear()
                 self.turn_active = False
-            self._turn_done.set()
             if self.handle is not None and self.handle.status != ProviderStatus.CLOSED:
                 self.handle.status = ProviderStatus.ERROR
                 self.handle.last_error = self.exit_reason
             self._emit(ProviderEvent(kind="system", text=f"[provider] {self.exit_reason}"))
-            self._drain_stderr()
-
-    def _drain_stderr(self) -> None:
-        if self._proc is None or self._proc.stderr is None:
-            return
-        try:
-            err = self._proc.stderr.read(2000).decode("utf-8", "replace").strip()
-        except Exception:
-            err = ""
-        if err:
-            logger.debug("claude stderr: %s", err)
-            self._emit(ProviderEvent(kind="log", text=f"[stderr] {err[:2000]}"))
 
     def _handle_event(self, ev: dict[str, Any]) -> None:
         assert self.handle is not None
@@ -346,6 +344,11 @@ class _ClaudeSessionProc:
             is_error = bool(ev.get("is_error"))
             text = str(ev.get("result") or "")
             reason = ev.get("terminal_reason") or ev.get("subtype") or ""
+            if is_error and self.interrupted:
+                # /stop: the CLI reports an error, but the session is fine.
+                is_error = False
+                text = "[turn interrupted]"
+            self.interrupted = False
             if is_error:
                 self.handle.status = ProviderStatus.ERROR
                 self.handle.last_error = f"{reason}: {text[:500]}"
@@ -367,6 +370,3 @@ class _ClaudeSessionProc:
     def _emit(self, event: ProviderEvent) -> None:
         if self._callback is not None and self.handle is not None:
             self._callback(self.handle, event)
-
-    def wait_turn_done(self, timeout: float) -> bool:
-        return self._turn_done.wait(timeout)

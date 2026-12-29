@@ -36,6 +36,4 @@ def setup_logging(cfg: LoggingConfig) -> None:
     root.addHandler(file_handler)
 
     # Quiet noisy third-party loggers
-    logging.getLogger("googleapiclient.discovery").setLevel(logging.WARNING)
     logging.getLogger("urllib3").setLevel(logging.WARNING)
-    logging.getLogger("google.auth").setLevel(logging.WARNING)

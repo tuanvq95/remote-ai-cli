@@ -22,4 +22,5 @@ def path_under_root(path: str, root: str) -> bool:
         return False
     if resolved == base:
         return True
-    return resolved.startswith(base + os.sep)
+    # A drive root already ends with the separator.
+    return resolved.startswith(base.rstrip(os.sep) + os.sep)
