@@ -1,0 +1,219 @@
+/**
+ * WebAppApi.js — doPost(e): the machine-A <-> Apps Script HTTP API.
+ *
+ * Request:  POST {"token": "...", "action": "sync"|"claim", "host_id": "...", ...}
+ * Response: {"success": true, ...} | {"success": false, "error": "..."}
+ *
+ * Security (main.md §4.3): token from Script Properties; constant-time compare;
+ * token never logged, never in the URL query string.
+ */
+
+const WEBAPP_ACTIONS = new Set(['sync', 'claim']);
+
+function doPost(e) {
+  let body;
+  try {
+    body = JSON.parse(e.postData.contents);
+  } catch (err) {
+    return json_({ success: false, error: 'invalid JSON body' });
+  }
+
+  if (!checkToken_(body.token)) {
+    return json_({ success: false, error: 'unauthorized' });
+  }
+
+  const action = String(body.action || '');
+  if (!WEBAPP_ACTIONS.has(action)) {
+    return json_({ success: false, error: 'unknown action: ' + action });
+  }
+
+  try {
+    const result = withStore(function (store) {
+      if (action === 'claim') {
+        const claimed = handleClaim_(store, body);
+        if (claimed.command) renderAll_(store);
+        return claimed;
+      }
+      const synced = handleSync_(store, body);
+      // Idle polls change nothing: only the host clock is redrawn.
+      if (store.dirty) {
+        renderAll_(store);
+      } else if (body.heartbeat) {
+        const ui = getSpreadsheet().getSheetByName(UI_SHEET);
+        if (ui) renderHeader_(ui, store, getOpenSession_());
+      }
+      return synced;
+    });
+    return json_(Object.assign({ success: true }, result));
+  } catch (err) {
+    console.error(err);
+    return json_({ success: false, error: 'server error' });
+  }
+}
+
+/**
+ * sync: heartbeat, output, command/session/approval state in; pending commands
+ * out. Every inbound item is idempotent, so the agent may safely resend it.
+ */
+function handleSync_(store, body) {
+  const now = new Date().toISOString();
+  const list = function (value) {
+    return Array.isArray(value) ? value : [];
+  };
+
+  if (body.heartbeat) updateConfig_('last_heartbeat', now);
+
+  // --- output (only what belongs in the "Trả lời" column) ---
+  const seen = {};
+  store.ofKind('output').forEach(function (o) {
+    seen[o.row_id] = true;
+  });
+  list(body.events).forEach(function (ev) {
+    if (ev.stream !== 'stdout' && ev.stream !== 'reply') return;
+    const rowId = 'ev_' + ev.event_id;
+    if (seen[rowId]) return;
+    seen[rowId] = true;
+    store.add({
+      row_id: rowId,
+      kind: 'output',
+      session_id: ev.session_id,
+      command_id: ev.command_id,
+      content: ev.chunk,
+      ts: ev.ts || now,
+    });
+  });
+
+  list(body.command_updates).forEach(function (u) {
+    applyCommandUpdate_(store, u, now);
+  });
+
+  list(body.sessions).forEach(function (s) {
+    applySession_(store, s, now);
+  });
+
+  list(body.approvals).forEach(function (a) {
+    if (!a.approval_id) return;
+    const row =
+      store.find('approval', 'approval_id', a.approval_id) ||
+      store.add({ kind: 'approval', approval_id: a.approval_id, ts: now });
+    const fields = { status: a.status, updated_at: now };
+    if (a.session_id) fields.session_id = a.session_id;
+    if (a.detail) fields.detail = a.detail;
+    if (a.decided_by) fields.decided_by = a.decided_by;
+    store.set(row, fields);
+  });
+
+  // --- retention ---
+  if (body.purge_before) {
+    store.removeWhere(function (r) {
+      const finished = r.kind === 'command' && (r.status === 'DONE' || r.status === 'FAILED');
+      const disposable = finished || r.kind === 'output' || r.kind === 'approval';
+      return disposable && r.ts !== '' && r.ts < body.purge_before;
+    });
+  }
+
+  const commands = store
+    .ofKind('command')
+    .filter(function (r) {
+      return r.status === 'PENDING';
+    })
+    .slice(0, 20)
+    .map(toCommand_);
+  return { commands: commands, server_time: now };
+}
+
+function toCommand_(row) {
+  return {
+    command_id: row.row_id,
+    row_id: row.row_id,
+    session_id: row.session_id,
+    content: row.content,
+    prompt: row.detail === 'prompt',
+    created_at: row.ts,
+  };
+}
+
+function applyCommandUpdate_(store, update, now) {
+  const row = store.find('command', 'row_id', update.command_id);
+  if (!row) return;
+  const finished = row.status === 'DONE' || row.status === 'FAILED';
+  // A late CLAIMED/RUNNING must not reopen a finished command.
+  if (finished && update.status !== 'DONE' && update.status !== 'FAILED') return;
+  const fields = { status: update.status, finished_at: now };
+  if (update.error) fields.reply = update.error;
+  store.set(row, fields);
+
+  // A failed /new removes its placeholder and reopens the previous session.
+  if (update.status !== 'FAILED' || row.content.split(/\s+/)[0] !== '/new') return;
+  const placeholder = store.find('session', 'session_id', row.session_id);
+  if (!placeholder || placeholder.status !== 'CREATING') return;
+  store.removeWhere(function (r) {
+    return r === placeholder;
+  });
+  if (getOpenSession_() === row.session_id) setOpenSession_(row.user);
+  // Keep the error visible in the history that is now on screen.
+  store.set(row, { session_id: row.user });
+}
+
+function applySession_(store, session, now) {
+  if (!session.session_id) return;
+  const row =
+    store.find('session', 'session_id', session.session_id) ||
+    store.add({ kind: 'session', session_id: session.session_id, ts: now });
+  const fields = {};
+  ['status', 'provider', 'project_id', 'title', 'mode', 'provider_session_id'].forEach(
+    function (key) {
+      if (session[key]) fields[key] = session[key];
+    }
+  );
+  store.set(row, fields);
+
+  if (session.status !== 'ERROR' && session.status !== 'CLOSED') return;
+  // Turns cut off by a restart or a closed session never finish on their own.
+  store.ofKind('command').forEach(function (c) {
+    if (c.session_id === session.session_id && c.status === 'RUNNING') {
+      store.set(c, { status: 'FAILED', reply: 'Lượt chạy bị ngắt' });
+    }
+  });
+}
+
+/**
+ * claim: atomically take one pending command. Returns it or {command: null}.
+ */
+function handleClaim_(store, body) {
+  const row = store.find('command', 'row_id', body.command_id || '');
+  if (!row || row.status !== 'PENDING') return { command: null };
+  store.set(row, {
+    status: 'CLAIMED',
+    claimed_by: body.host_id,
+    claimed_at: new Date().toISOString(),
+  });
+  return { command: toCommand_(row) };
+}
+
+function checkToken_(token) {
+  const expected = PropertiesService.getScriptProperties().getProperty('AGENT_TOKEN') || '';
+  if (!expected) return false;
+  return constantTimeEquals_(String(token || ''), expected);
+}
+
+function constantTimeEquals_(a, b) {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+function updateConfig_(key, value) {
+  // Heartbeat state lives in Script Properties (not the sheet): no extra
+  // sheet writes per heartbeat, and nothing sensitive in cells.
+  PropertiesService.getScriptProperties().setProperty('cfg_' + key, value);
+}
+
+function json_(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(
+    ContentService.MimeType.JSON
+  );
+}

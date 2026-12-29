@@ -1,5 +1,11 @@
 # Remote AI Controller – Agent configuration
-# Secrets (credentials path, spreadsheet id) come from .env, NOT this file.
+# Secrets (web app URL, agent token) come from .env, NOT this file.
+
+# Apps Script Web App connection (v3.0). url comes from RAI_WEBAPP_URL in .env;
+# the token from RAI_AGENT_TOKEN. Leave empty to use the legacy Sheets API.
+apps_script:
+  request_timeout_seconds: 30
+  max_retries: 3
 
 host:
   # Unique id for this machine A. Change per deployment.
@@ -8,14 +14,20 @@ host:
   heartbeat_interval_seconds: 30
 
 polling:
-  # Command poll interval. TODO(spike T2.9): confirm against Sheets API quota.
+  # Legacy fixed interval (used when no session activity context).
   command_interval_seconds: 5
   # Output flush interval — batch writes go out at this cadence.
-  output_flush_interval_seconds: 10
+  output_flush_interval_seconds: 4
   # Max output rows appended per flush (Sheets cell limit ~50k chars each).
   max_rows_per_flush: 50
   # Max characters per OUTPUT payload cell.
   max_chunk_chars: 8000
+  # S3-3 adaptive polling (main.md §4): fast while a session is running a
+  # turn, slower when idle, slowest after a long quiet period.
+  busy_interval_seconds: 4
+  idle_interval_seconds: 25
+  deep_idle_interval_seconds: 60
+  deep_idle_after_seconds: 600
 
 logging:
   level: INFO
@@ -32,8 +44,17 @@ agent:
   max_sessions: 10
   # M10: purge synced events + OUTPUT sheet rows older than N days (0 = forever).
   output_retention_days: 7
-  # M11 (early): session working dirs must be under one of these roots.
-  # Empty list = accept any absolute path. e.g.:
+  # Whitelisted projects (S1-2): the ONLY source of the project list.
+  # The sheet and command payloads cannot add or enable a project.
+  # working_dir must be absolute (validated at load).
+  projects: []
+  # e.g.:
+  # projects:
+  #   - project_id: proj-a
+  #     name: "Project A"
+  #     working_dir: D:\_Project\proj-a
+  # Extra hardening: when non-empty, session working dirs must live under
+  # one of these roots (directory-aware).
   # project_root_dirs:
   #   - D:\_Project
   project_root_dirs: []
@@ -65,8 +86,8 @@ agent:
     # Empty = auto-detect (%APPDATA%\npm\codex.cmd, then PATH).
     exe: ""
     # "never" = unattended (no mid-turn prompts). "on-request" = codex asks
-    # approval mid-turn; those requests surface as APPROVALS rows and are
-    # answered with the APPROVE/DENY actions (M11 workflow).
+    # approval mid-turn; those requests now create approvals rows (S4/B5)
+    # answered with /ok /no from the sheet or the APPROVE/DENY actions.
     approval_policy: never
     # "read-only" | "workspace-write" | "danger-full-access"
     sandbox: workspace-write
