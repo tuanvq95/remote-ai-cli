@@ -9,7 +9,6 @@ import pytest
 from remote_ai_cli.db import Database
 from remote_ai_cli.repositories import (
     STATUS_DONE,
-    STATUS_EXPIRED,
     CommandRepository,
     EventRepository,
     SessionRepository,
@@ -42,17 +41,6 @@ def test_claim_is_single_winner(db: Database) -> None:
     assert repo.claim("c1", "worker-A") is True
     # Second worker loses the race
     assert repo.claim("c1", "worker-B") is False
-
-
-def test_fetch_pending_and_expiry(db: Database) -> None:
-    repo = _cmd_repo(db)
-    repo.upsert_from_sheet("old", "2020-01-01T00:00:00+00:00", "h1", "", "PING", {})
-    repo.upsert_from_sheet("fresh", "2999-01-01T00:00:00+00:00", "h1", "", "PING", {})
-    pending = repo.fetch_pending("h1", ttl_seconds=300)
-    assert [c.command_id for c in pending] == ["fresh"]
-    # Old one is now EXPIRED in DB
-    row = db.one("SELECT status FROM commands WHERE command_id = 'old'")
-    assert row["status"] == STATUS_EXPIRED
 
 
 def test_finish_sets_done(db: Database) -> None:

@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from fakes import FakeTransport, remote_cmd
 from remote_ai_cli.config import (
     AgentConfig,
     AppConfig,
@@ -33,8 +34,6 @@ def _cfg(projects: list[ProjectConfig] | None = None) -> AppConfig:
         polling=PollingConfig(),
         logging=LoggingConfig(),
         agent=AgentConfig(projects=projects or []),
-        spreadsheet_id="x",
-        credentials_path="x",
     )
 
 
@@ -70,6 +69,7 @@ def test_path_under_root_directory_aware() -> None:
     assert path_under_root("C:\\work", "C:\\work") is True
     assert path_under_root("C:\\work-secret", "C:\\work") is False
     assert path_under_root("C:\\elsewhere", "C:\\work") is False
+    assert path_under_root("D:\\proj", "D:\\") is True  # a whole drive as root
 
 
 # --- B9: dead sessions free their slot ------------------------------------------
@@ -118,25 +118,6 @@ def test_approval_wait_does_not_block_poll(tmp_path: Path) -> None:
     """The old design blocked poll_once until a decision arrived; the park
     model must return promptly and keep the loop usable."""
     from remote_ai_cli.agent_core import STATUS_WAITING_APPROVAL, AgentCore
-    from remote_ai_cli.command_reader import Command
-    from remote_ai_cli.transport import SheetsAPIAdapter
-
-    class FakeSheets:
-        def read_sheet(self, sheet: str) -> list[list[str]]:
-            return []
-
-        def append_rows(self, sheet: str, rows: list, **kw: object) -> None:
-            pass
-
-        def batch_update(self, data: list[dict], **kw: object) -> None:
-            pass
-
-    class FakeReader:
-        def __init__(self, commands: list[Command]) -> None:
-            self.commands = commands
-
-        def fetch_pending(self) -> list[Command]:
-            return self.commands
 
     db = Database(tmp_path / "a.sqlite")
     cfg = AppConfig(
@@ -144,19 +125,9 @@ def test_approval_wait_does_not_block_poll(tmp_path: Path) -> None:
         polling=PollingConfig(),
         logging=LoggingConfig(),
         agent=AgentConfig(command_ttl_seconds=300, approve_actions=["SEND_PROMPT"]),
-        spreadsheet_id="x",
-        credentials_path="x",
     )
-    cmd = Command(
-        command_id="c1",
-        created_at="2999-01-01T00:00:00+00:00",
-        host_id="h1",
-        session_id="",
-        action="SEND_PROMPT",
-        payload={"prompt": "x"},
-        row_index=2,
-    )
-    core = AgentCore(cfg=cfg, transport=SheetsAPIAdapter(FakeReader([cmd]), FakeSheets()), db=db)
+    cmd = remote_cmd("SEND_PROMPT", {"prompt": "x"}, command_id="c1")
+    core = AgentCore(cfg=cfg, transport=FakeTransport([cmd]), db=db)
     started = time.monotonic()
     assert core.poll_once() == 0  # parked
     elapsed = time.monotonic() - started

@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from fakes import FakeTransport
 from remote_ai_cli.agent_core import AgentCore
 from remote_ai_cli.apps_script_client import AppsScriptClient, AppsScriptError
 from remote_ai_cli.config import (
@@ -20,7 +21,6 @@ from remote_ai_cli.config import (
 from remote_ai_cli.db import Database
 from remote_ai_cli.providers.base import ProviderSession, ProviderStatus
 from remote_ai_cli.session_manager import SessionManager
-from remote_ai_cli.transport import RemoteCommand
 from remote_ai_cli.transport_apps_script import AppsScriptTransport, classify_typed
 
 # --- classify_typed (S3-4) -------------------------------------------------------
@@ -97,13 +97,14 @@ def test_transport_decodes_typed_prompt() -> None:
                         "created_at": "2026-01-01T00:00:00Z",
                     }
                 ],
-                "decisions": [],
+                "server_time": "2026-01-01T00:01:30.000Z",
             }
         ]
     )
     transport = AppsScriptTransport(client, host_id="h1")  # type: ignore[arg-type]
     cmds = transport.fetch_commands()
     assert len(cmds) == 1
+    assert cmds[0].age_seconds == 90
     assert cmds[0].action == "SEND_PROMPT"
     assert cmds[0].payload == {"prompt": "hello"}
     assert cmds[0].ref == "cmd-1"
@@ -125,6 +126,7 @@ def test_transport_decodes_control_and_unknown() -> None:
     transport = AppsScriptTransport(client, host_id="h1")  # type: ignore[arg-type]
     cmds = transport.fetch_commands()
     assert cmds[0].action == "CONTROL"
+    assert cmds[0].age_seconds == 0.0  # no timestamps: never treated as expired
     assert cmds[1].action == "UNKNOWN_COMMAND"
 
 
@@ -282,8 +284,6 @@ def make_env(tmp_path: Path):
         polling=PollingConfig(),
         logging=LoggingConfig(),
         agent=AgentConfig(command_ttl_seconds=300),
-        spreadsheet_id="x",
-        credentials_path="x",
     )
     db = Database(tmp_path / "a.sqlite")
     db.execute(
@@ -298,44 +298,6 @@ def make_env(tmp_path: Path):
         cfg=cfg, db=db, providers={"claude": provider}, on_event=core.emit_event
     )
     return core, db, provider, events
-
-
-class FakeTransport:
-    def __init__(self) -> None:
-        self.commands: list[RemoteCommand] = []
-
-    def fetch_commands(self) -> list[RemoteCommand]:
-        return self.commands
-
-    def mark_claimed(self, ref: Any) -> None:
-        pass
-
-    def mark_finished(self, ref: Any, status: str, error: str = "") -> None:
-        pass
-
-    def append_output(self, rows: list) -> None:
-        pass
-
-    def mirror_host(self, row: list) -> None:
-        pass
-
-    def mirror_session(self, session_id: str, row: dict) -> None:
-        pass
-
-    def mirror_approval_new(self, row: dict) -> None:
-        pass
-
-    def mirror_approval_decided(self, approval_id: str, status: str, decided_by: str) -> None:
-        pass
-
-    def poll_approval_decisions(self) -> list:
-        return []
-
-    def health_check(self) -> bool:
-        return True
-
-    def purge_output_rows(self, cutoff: str) -> None:
-        pass
 
 
 _counter = 0
