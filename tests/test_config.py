@@ -21,10 +21,30 @@ def test_load_config_from_repo(monkeypatch, tmp_path: Path) -> None:
     assert cfg.agent.command_ttl_seconds == 300
 
 
-def test_missing_spreadsheet_id_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_missing_connection_config_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No Web App URL and no legacy spreadsheet id: nothing to connect to."""
+    monkeypatch.delenv("RAI_WEBAPP_URL", raising=False)
     monkeypatch.delenv("RAI_SPREADSHEET_ID", raising=False)
-    with pytest.raises(ValueError, match="RAI_SPREADSHEET_ID"):
+    with pytest.raises(ValueError, match="RAI_WEBAPP_URL"):
         load_config()
+
+
+def test_webapp_url_without_token_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RAI_WEBAPP_URL", "https://script.google.com/macros/s/x/exec")
+    monkeypatch.delenv("RAI_AGENT_TOKEN", raising=False)
+    with pytest.raises(ValueError, match="RAI_AGENT_TOKEN"):
+        load_config()
+
+
+def test_webapp_url_mode_needs_no_google_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
+    """v3.0: the Apps Script transport replaces the Sheets API entirely."""
+    monkeypatch.setenv("RAI_WEBAPP_URL", "https://script.google.com/macros/s/x/exec")
+    monkeypatch.setenv("RAI_AGENT_TOKEN", "tok")
+    monkeypatch.delenv("RAI_SPREADSHEET_ID", raising=False)
+    monkeypatch.delenv("GOOGLE_APPLICATION_CREDENTIALS", raising=False)
+    cfg = load_config()
+    assert cfg.apps_script.url.endswith("/exec")
+    assert cfg.spreadsheet_id == ""
 
 
 def test_missing_credentials_file_raises(monkeypatch, tmp_path: Path) -> None:

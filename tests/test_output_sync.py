@@ -83,6 +83,7 @@ def test_unsynced_survives_api_failure(tmp_path: Path) -> None:
             pass
 
     from remote_ai_cli.agent_core import AgentCore
+    from remote_ai_cli.transport import SheetsAPIAdapter
 
     cfg = AppConfig(
         host=HostConfig(id="h1"),
@@ -101,10 +102,8 @@ def test_unsynced_survives_api_failure(tmp_path: Path) -> None:
 
     core = AgentCore(
         cfg=cfg,
-        sheets=sheets,  # type: ignore[arg-type]
+        transport=SheetsAPIAdapter(reader=NoopReader(), sheets=sheets),  # type: ignore[arg-type]
         db=db,
-        command_reader=NoopReader(),  # type: ignore[arg-type]
-        output=None,  # type: ignore[arg-type]
     )
     core.emit_event("s1", "stdout", "chunk-1")
     core.emit_event("s1", "stdout", "chunk-2")
@@ -155,6 +154,7 @@ def test_purge_keeps_unsynced(tmp_path: Path) -> None:
 def test_sheet_purge_clears_stale_rows(tmp_path: Path) -> None:
     """Agent-side: OUTPUT sheet rows older than retention get blanked."""
     from remote_ai_cli.agent_core import AgentCore
+    from remote_ai_cli.transport import SheetsAPIAdapter
 
     cfg = AppConfig(
         host=HostConfig(id="h1"),
@@ -200,15 +200,13 @@ def test_sheet_purge_clears_stale_rows(tmp_path: Path) -> None:
         def fetch_pending(self) -> list:
             return []
 
+    sheets = SheetSheets()
     core = AgentCore(
         cfg=cfg,
-        sheets=SheetSheets(),  # type: ignore[arg-type]
+        transport=SheetsAPIAdapter(reader=NoopReader(), sheets=sheets),  # type: ignore[arg-type]
         db=db,
-        command_reader=NoopReader(),  # type: ignore[arg-type]
-        output=None,  # type: ignore[arg-type]
     )
     core.purge_old_events()
-    sheets = core.sheets  # type: ignore[attr-defined]
     assert sheets.cleared, "expected stale OUTPUT row to be blanked"
     req = sheets.cleared[0]
     assert req["range"].startswith("OUTPUT!A2:")
@@ -216,6 +214,7 @@ def test_sheet_purge_clears_stale_rows(tmp_path: Path) -> None:
 
 def test_purge_rate_limited(tmp_path: Path) -> None:
     from remote_ai_cli.agent_core import AgentCore
+    from remote_ai_cli.transport import SheetsAPIAdapter
 
     cfg = AppConfig(
         host=HostConfig(id="h1"),
@@ -245,10 +244,8 @@ def test_purge_rate_limited(tmp_path: Path) -> None:
 
     core = AgentCore(
         cfg=cfg,
-        sheets=CountingSheets(),  # type: ignore[arg-type]
+        transport=SheetsAPIAdapter(reader=NoopReader(), sheets=CountingSheets()),  # type: ignore[arg-type]
         db=db,
-        command_reader=NoopReader(),  # type: ignore[arg-type]
-        output=None,  # type: ignore[arg-type]
     )
     core.purge_old_events()
     core.purge_old_events()

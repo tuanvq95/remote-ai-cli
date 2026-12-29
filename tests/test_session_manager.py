@@ -77,6 +77,9 @@ class FakeProvider:
     def close(self, session: ProviderSession) -> None:
         self.closed.append(session.session_id)
 
+    def resolve_approval(self, session: ProviderSession, approval_id: str, approve: bool) -> None:
+        self.calls.append(("approve", approval_id, approve))
+
     def on_event(self, session: ProviderSession, callback: Any) -> None:
         self.callbacks[session.session_id] = callback
 
@@ -160,20 +163,31 @@ def test_create_unknown_provider_rejected(db, allowed_project, events) -> None:
         mgr.create("proj-a", "gpt5")
 
 
-def test_working_dir_must_be_absolute(db, allowed_project, events) -> None:
+def test_payload_cwd_cannot_override_project_dir(db, allowed_project, events) -> None:
+    """S1-3/B6: the working dir comes from the project row only — a payload
+    cwd is ignored, so a malicious payload cannot point the session elsewhere."""
     mgr, prov = make_manager(db, events)
-    with pytest.raises(SessionError, match="absolute"):
-        mgr.create("proj-a", "claude", payload={"cwd": "relative/dir"})
-    assert prov.started == []
+    sid = mgr.create("proj-a", "claude", payload={"cwd": "C:\\evil\\elsewhere"})
+    assert prov.started == [(sid, WORKDIR)]  # payload cwd ignored, project dir used
 
 
 def test_working_dir_outside_roots_rejected(db, allowed_project, events) -> None:
     mgr, prov = make_manager(db, events, root_dirs=["D:\\allowed"])
     with pytest.raises(SessionError, match="outside allowed roots"):
-        mgr.create("proj-a", "claude", payload={"cwd": "C:\\evil"})
-    # allowed root passes
-    sid = mgr.create("proj-a", "claude", payload={"cwd": "D:\\allowed\\proj"})
-    assert sid and prov.started
+        mgr.create("proj-a", "claude")  # project dir C:\code\proj-a is outside D:\allowed
+    assert prov.started == []
+
+
+def test_root_prefix_sibling_is_rejected(db, allowed_project, events) -> None:
+    """B6: root C:\\work must NOT accept C:\\work-secret (directory-aware)."""
+    db.execute(
+        "UPDATE projects SET working_dir = ? WHERE project_id = 'proj-a'",
+        ("C:\\work-secret",),
+    )
+    mgr, prov = make_manager(db, events, root_dirs=["C:\\work"])
+    with pytest.raises(SessionError, match="outside allowed roots"):
+        mgr.create("proj-a", "claude")
+    assert prov.started == []
 
 
 def test_max_session_limit(db, allowed_project, events) -> None:
