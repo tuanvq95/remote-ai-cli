@@ -363,3 +363,287 @@ class AgentCore:
                     f"(hết hạn sau {self.cfg.agent.approval_timeout_seconds}s)",
                 )
         return approval_id
+
+    def resume_pending_approvals(self) -> int:
+        """S1-4: tick the parked commands; resume the approved, fail the rest.
+
+        Runs from the main loop (and after decision commands) so a pending
+        approval never blocks polling, heartbeats or output flushes.
+        Returns number of commands finished (resumed or failed).
+        """
+        rows = self.db.query("SELECT * FROM commands WHERE status = ?", (STATUS_WAITING_APPROVAL,))
+        finished = 0
+        for row in rows:
+            approval_id = row["waiting_approval"] or ""
+            approval = self.approvals.get(approval_id) if approval_id else None
+            status = approval["status"] if approval else STATUS_PENDING
+            if status == STATUS_APPROVED:
+                try:
+                    self._execute(row)
+                    self._complete(row)
+                    finished += 1
+                except Exception as exc:
+                    logger.exception("Resumed command %s failed", row["command_id"])
+                    self.cmd_repo.finish(row["command_id"], STATUS_FAILED, error=str(exc))
+                    self.transport.mark_finished(row["sheet_row"], STATUS_FAILED, error=str(exc))
+                    finished += 1
+            elif status in (STATUS_DENIED, "TIMEOUT"):
+                # A TIMEOUT approval is never "executed": the decision may have
+                # arrived after the deadline; re-deciding an expired approval
+                # is impossible, so the command fails cleanly (E2E-16).
+                reason = f"Approval {approval_id} {status} — command not executed (E2E-16)"
+                self.cmd_repo.finish(row["command_id"], STATUS_FAILED, error=reason)
+                self.transport.mark_finished(row["sheet_row"], STATUS_FAILED, error=reason)
+                finished += 1
+            # still PENDING: leave parked, next tick re-checks
+        return finished
+
+    def poll_approval_sheet(self) -> int:
+        """Pull sheet-level approval decisions (machine B may edit directly)."""
+        applied = 0
+        for approval_id, decision, decided_by, detail in self.transport.poll_approval_decisions():
+            final = self.approvals.decide_from_sheet(approval_id, decision, decided_by=decided_by)
+            if final is not None:
+                applied += 1
+                self.approvals.audit(
+                    approval_id, f"[approval] {approval_id} -> {final} (sheet, by {decided_by})"
+                )
+                if detail:
+                    # Provider-level approval: answer the provider directly (B5).
+                    self._answer_provider_approval(detail, final == STATUS_APPROVED)
+        expired = self.approvals.expire_timeouts()
+        for row in expired:
+            self.transport.mirror_approval_decided(
+                row["approval_id"], "TIMEOUT", str(row["decided_by"] or "")
+            )
+            self.approvals.audit(row["approval_id"], f"[approval] {row['approval_id']} -> TIMEOUT")
+            if row["provider_approval_id"] and self.manager is not None:
+                # Unanswered mid-turn request: decline so the turn can go on.
+                try:
+                    self.manager.approve(row["session_id"], row["provider_approval_id"], "deny")
+                except Exception as exc:
+                    logger.warning("Auto-deny of %s failed: %s", row["approval_id"], exc)
+        if applied:
+            self.resume_pending_approvals()
+        return applied
+
+    def _answer_provider_approval(self, provider_approval_id: str, approve: bool) -> None:
+        manager = self.manager
+        if manager is None:
+            return
+        for handle in list(getattr(manager, "_handles", {}).values()):
+            try:
+                resolver = getattr(manager.providers.get(handle.provider), "resolve_approval", None)
+                if resolver is not None:
+                    resolver(handle, provider_approval_id, approve)
+                    return
+            except Exception as exc:
+                logger.debug("Provider approval answer failed: %s", exc)
+
+    # --- validation / dispatch ---------------------------------------------------
+
+    def _validate(self, row: sqlite3.Row) -> None:
+        """Security gate (early M11): project whitelist before any execution."""
+        action = row["action"].upper()
+
+        if action == "CONTROL":
+            # Project checks happen where a process is started (create/resume).
+            return
+
+        if action == "CREATE_SESSION":
+            # New session: the project arrives in the payload, whitelist here.
+            project_id = str(_parse_payload(row["payload"]).get("project_id", ""))
+            if not self.session_repo.is_project_allowed(project_id):
+                raise PermissionError(f"Project {project_id} not whitelisted (E2E-15)")
+            return
+
+        if action in ("APPROVE", "DENY"):
+            # Approval decisions target approval rows; the approval_id in the
+            # payload is itself the authorization check (decide_from_sheet
+            # rejects unknown/already-decided approvals).
+            return
+
+        session_id = row["session_id"]
+        if not session_id:
+            return  # host-level commands have no project
+        sess = self.session_repo.get(session_id)
+        if sess is None:
+            raise ValueError(f"Unknown session {session_id}")
+        if not self.session_repo.is_project_allowed(sess["project_id"]):
+            raise PermissionError(f"Project {sess['project_id']} not whitelisted (E2E-15)")
+
+    def _execute(self, row: sqlite3.Row) -> None:
+        """Dispatch one command to the Session Manager (Sprint 4 / M08)."""
+        action = row["action"].upper()
+        payload: dict[str, Any] = _parse_payload(row["payload"])
+        # Re-read: parking may have taken a while; payload-level
+        # session_id overrides are also applied here.
+        fresh = self.db.one("SELECT * FROM commands WHERE command_id = ?", (row["command_id"],))
+        if fresh is not None:
+            row = fresh
+        session_id = row["session_id"]
+
+        if action == "PING":
+            self.emit_event(session_id, "system", "[agent] pong")
+            return
+
+        if action in ("APPROVE", "DENY"):
+            self._handle_approval_decision(action, payload)
+            self.resume_pending_approvals()
+            return
+
+        if action == "CONTROL":
+            self._handle_control(row, payload)
+            return
+
+        if action == "UNKNOWN_COMMAND":
+            raise SessionError(
+                f"Lệnh không hợp lệ: {payload.get('text', '')!r}. Gõ /help để xem lệnh."
+            )
+
+        manager = self.manager
+        if manager is None:
+            raise RuntimeError("SessionManager not configured — cannot run " + action)
+
+        try:
+            if action == "CREATE_SESSION":
+                self._handle_create_session(manager, payload)
+            elif action == "SEND_PROMPT":
+                self._require_session(session_id)
+                manager.send_prompt(
+                    session_id, str(payload.get("prompt", "")), ref=row["command_id"]
+                )
+            elif action == "INTERRUPT":
+                self._require_session(session_id)
+                manager.interrupt(session_id)
+            elif action in ("TERMINATE", "CLOSE_SESSION"):
+                if not session_id:
+                    raise SessionError("TERMINATE/CLOSE_SESSION requires a session_id")
+                manager.terminate(session_id)
+            else:
+                raise SessionError(f"Unknown action {action!r}")
+        except SessionError:
+            raise
+        except Exception as exc:
+            raise RuntimeError(f"{action} failed: {exc}") from exc
+
+    # --- typed control commands (S3-4/S3-5) -----------------------------------------
+
+    def _handle_control(self, row: sqlite3.Row, payload: dict[str, Any]) -> None:
+        """Dispatch a typed "/..." command. The row already carries the session
+        that was open on machine B when the line was typed."""
+        name = str(payload.get("name", "")).lower()
+        session_id = str(row["session_id"] or "")
+
+        if name == "/help":
+            self.reply(
+                row,
+                "Lệnh: /new <dự án> <claude|codex> [tên] · /open <số> · /status · /stop · "
+                "/end · /resume · /mode <chế độ> · /ok · /no · /projects",
+            )
+            return
+
+        if name == "/projects":
+            projects = self.db.query(
+                "SELECT project_id, name FROM projects WHERE allowed = 1 ORDER BY project_id"
+            )
+            listing = "\n".join(f"{p['project_id']} ({p['name']})" for p in projects)
+            self.reply(row, listing or "(trống) — khai báo trong config.yaml")
+            return
+
+        manager = self.manager
+        if manager is None:
+            raise RuntimeError("SessionManager not configured — cannot run " + name)
+
+        if name == "/new":
+            args = payload.get("args") or []
+            if len(args) < 2:
+                raise SessionError("Cú pháp: /new <dự án> <claude|codex> [tên]")
+            self._handle_create_session(
+                manager,
+                {
+                    "project_id": payload.get("project_id", ""),
+                    "provider": payload.get("provider", "claude"),
+                    "title": payload.get("title", ""),
+                    "session_id": session_id,
+                },
+                row,
+            )
+            return
+
+        if not session_id:
+            raise SessionError("Chưa mở session — dùng /new hoặc /open <số>")
+
+        if name == "/status":
+            info = manager.status(session_id)
+            self.reply(
+                row,
+                f"{info['title'] or session_id[:8]} · {info['project_id']} · {info['provider']} · "
+                f"{info['status']} · chế độ {info['mode'] or 'mặc định'}",
+            )
+        elif name == "/stop":
+            manager.interrupt(session_id)
+            self.reply(row, "Đã gửi yêu cầu ngắt")
+        elif name == "/end":
+            manager.terminate(session_id)
+            self.reply(row, "Đã đóng session")
+        elif name == "/resume":
+            resumed = manager.resume(session_id)
+            self.reply(row, "Đã mở lại session" if resumed else "Session đang chạy rồi")
+        elif name == "/mode":
+            mode = str(payload.get("mode", ""))
+            manager.set_mode(session_id, mode)
+            self.reply(row, f"Đã đổi chế độ: {mode}")
+        elif name in ("/ok", "/no"):
+            action = "APPROVE" if name == "/ok" else "DENY"
+            self._handle_approval_decision(
+                action, {"approval_id": self._pending_approval_id(session_id)}
+            )
+            self.reply(row, "Đã đồng ý" if name == "/ok" else "Đã từ chối")
+        else:
+            raise SessionError(f"Lệnh không hỗ trợ: {name}")
+        self.resume_pending_approvals()
+
+    def _pending_approval_id(self, session_id: str) -> str:
+        row = self.db.one(
+            """SELECT approval_id FROM approvals
+               WHERE host_id = ? AND status = 'PENDING'
+                 AND (session_id = ? OR session_id = '')
+               ORDER BY created_at DESC LIMIT 1""",
+            (self.cfg.host.id, session_id),
+        )
+        if row is None:
+            raise SessionError("Không có hành động nào đang chờ duyệt")
+        return str(row["approval_id"])
+
+    def record_provider_approval(self, session_id: str, provider: str, event: Any) -> None:
+        """B5/S4-2: a provider mid-turn approval request gets an approvals row.
+
+        Wired into SessionManager via attach_approval_recorder(); the row is
+        what /ok /no and the sheet decision poll operate on.
+        """
+        approval_id = self.approvals.create_provider_request(
+            session_id=session_id,
+            provider=provider,
+            provider_approval_id=str(getattr(event, "approval_id", "") or ""),
+            detail=str(getattr(event, "text", "") or "")[:4000],
+        )
+        row = self.approvals.get(approval_id)
+        if row is not None:
+            self.transport.mirror_approval_new(dict(row))
+
+    def _handle_create_session(
+        self, manager: SessionManager, payload: dict[str, Any], row: sqlite3.Row | None = None
+    ) -> None:
+        provider = str(payload.get("provider", "claude"))
+        session_id = manager.create(
+            project_id=str(payload.get("project_id", "")),
+            provider=provider,
+            title=str(payload.get("title", "")),
+            payload=payload,
+        )
+        text = f"Đã tạo session {provider} ({session_id[:8]})"
+        if row is None:
+            self.emit_event(session_id, "system", text)
+        else:
+            self.emit_event(session_id, "reply", text, command_id=row["command_id"])
