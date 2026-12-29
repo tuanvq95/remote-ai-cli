@@ -647,3 +647,213 @@ class AgentCore:
             self.emit_event(session_id, "system", text)
         else:
             self.emit_event(session_id, "reply", text, command_id=row["command_id"])
+
+    def _require_session(self, session_id: str) -> None:
+        if not session_id:
+            raise SessionError("This action requires a session_id")
+
+    # --- approval workflow (M11) ------------------------------------------------
+
+    def _handle_approval_decision(self, action: str, payload: dict[str, Any]) -> None:
+        """APPROVE/DENY command from machine B: decide a pending approval.
+
+        One row covers both surfaces (S4/B5): when the approvals row carries a
+        provider_approval_id, the decision is answered on the provider too;
+        command-level rows just flip and the waiting loop picks them up.
+        """
+        approval_id = str(payload.get("approval_id", ""))
+        if not approval_id:
+            raise SessionError("APPROVE/DENY requires payload.approval_id")
+        decided_by = str(payload.get("decided_by", ""))
+        decision = "APPROVED" if action == "APPROVE" else "DENIED"
+
+        row = self.approvals.get(approval_id)
+        if row is None:
+            raise SessionError(f"Approval {approval_id} not pending — cannot {action.lower()}")
+        provider_approval = str(
+            row["provider_approval_id"] or payload.get("provider_approval_id", "")
+        )
+        sess_id = str(row["session_id"] or payload.get("session_id", ""))
+
+        # 1. Provider-level (mid-turn) approval: answer the provider directly.
+        manager = self.manager
+        if manager is not None and provider_approval and sess_id:
+            decision_word = "approve" if action == "APPROVE" else "deny"
+            manager.approve(sess_id, provider_approval, decision_word)
+            # Record the decision on the row too, so the approvals table and
+            # the sheet agree on what happened (audit + UI).
+            final = self.approvals.decide_from_sheet(approval_id, decision, decided_by=decided_by)
+            self.approvals.audit(
+                approval_id,
+                f"[approval] {approval_id} -> {final or decision} (provider, by {decided_by})",
+            )
+            self.transport.mirror_approval_decided(approval_id, final or decision, decided_by)
+            return
+
+        # 2. Command-level approval: record the decision.
+        final = self.approvals.decide_from_sheet(approval_id, decision, decided_by=decided_by)
+        if final is None:
+            raise SessionError(f"Approval {approval_id} not pending — cannot {action.lower()}")
+        self.approvals.audit(approval_id, f"[approval] {approval_id} -> {final} (by {decided_by})")
+        self.transport.mirror_approval_decided(approval_id, final, decided_by)
+
+    # --- output loop -------------------------------------------------------------
+
+    def emit_event(
+        self, session_id: str, stream: str, text: str, command_id: str | None = None
+    ) -> None:
+        """Persist event to SQLite first (recovery); flush_output_once ships it.
+
+        ANSI escapes are stripped at the boundary (M10): output cells hold
+        plain text; machine B renders what it receives as-is. Without an
+        explicit command_id the event belongs to the session's running prompt.
+        """
+        self._last_activity = time.monotonic()
+        text = strip_ansi(text)
+        if command_id is None:
+            current = getattr(self.manager, "current_ref", None)
+            command_id = current(session_id) if current else ""
+        limit = self.cfg.polling.max_chunk_chars
+        for start in range(0, max(len(text), 1), limit):
+            chunk = text[start : start + limit]
+            seq = self.event_repo.append(
+                event_id=f"{self.cfg.host.id}:{int(time.time() * 1000)}:{seq_suffix()}",
+                host_id=self.cfg.host.id,
+                session_id=session_id,
+                stream=stream,
+                chunk=chunk,
+                command_id=command_id,
+            )
+            if self._sink is not None:
+                self._sink(session_id, stream, chunk)
+            logger.debug("Event %s buffered", seq)
+
+    def flush_output_once(self) -> None:
+        """Push unsynced events through the transport; mark synced on success."""
+        rows = self.event_repo.unsynced(limit=self.cfg.polling.max_rows_per_flush)
+        if not rows:
+            return
+        batch = [
+            [
+                r["event_id"],
+                r["seq"],
+                r["host_id"],
+                r["session_id"],
+                r["stream"],
+                r["chunk"],
+                r["ts"],
+                "TRUE",
+                r["command_id"],
+            ]
+            for r in rows
+        ]
+        try:
+            self.transport.append_output(batch)
+        except Exception as exc:
+            logger.warning("Event flush failed (%d kept): %s", len(rows), exc)
+            return
+        self.event_repo.mark_synced([r["seq"] for r in rows])
+        logger.debug("Flushed %d events", len(rows))
+        self.purge_old_events()
+
+    def purge_old_events(self) -> int:
+        """Retention policy (M10): drop synced events older than N days from
+        SQLite and from the output store. Runs at most once per day."""
+        days = self.cfg.agent.output_retention_days
+        if days <= 0:
+            return 0
+        now = time.monotonic()
+        if now - self._last_purge < 86400:
+            return 0
+        self._last_purge = now
+
+        removed = self.event_repo.purge_older_than(days)
+        if removed:
+            logger.info("Purged %d synced events older than %d days", removed, days)
+        cutoff = datetime.fromtimestamp(
+            datetime.now(UTC).timestamp() - days * 86400, tz=UTC
+        ).isoformat()
+        try:
+            self.transport.purge_output_rows(cutoff)
+        except Exception as exc:
+            logger.debug("Output purge failed: %s", exc)
+        return removed
+
+    # --- heartbeat / registry ------------------------------------------------------
+
+    def heartbeat(self) -> None:
+        self.check_worker_health()
+        try:
+            self.register_host()
+        except Exception as exc:
+            logger.warning("Heartbeat failed: %s", exc)
+
+    def check_worker_health(self) -> None:
+        """M12/T4.12: provider process liveness. A dead codex app-server (or
+        claude child) is detected here and surfaced — sessions are already
+        reconciled per-session by the readers, this is the host-level alarm."""
+        manager = self.manager
+        if manager is None:
+            return
+        for session_id, handle in list(getattr(manager, "_handles", {}).items()):
+            server = getattr(manager.providers.get(handle.provider), "_server", None)
+            if server is not None and not server.alive():
+                logger.error("codex app-server died — session %s affected", session_id)
+                self.emit_event(
+                    session_id,
+                    "system",
+                    "[agent] codex app-server process died — recreate the session",
+                )
+
+    def register_host(self) -> None:
+        now = datetime.now(UTC).isoformat()
+        self.db.execute(
+            """INSERT INTO hosts (host_id, name, status, last_heartbeat, agent_version,
+                                  registered_at)
+               VALUES (?, ?, 'ONLINE', ?, ?, ?)
+               ON CONFLICT(host_id) DO UPDATE SET
+                 status = 'ONLINE', last_heartbeat = excluded.last_heartbeat""",
+            (self.cfg.host.id, self.cfg.host.name, now, "0.1.0", now),
+        )
+        # Mirror to the sheet (best effort; SQLite is truth)
+        self.transport.mirror_host(
+            [self.cfg.host.id, self.cfg.host.name, "ONLINE", now, "0.1.0", now]
+        )
+
+
+_seq_counter = 0
+
+
+def _effective_action(row: sqlite3.Row) -> str:
+    """Action name used by the approval gate, also for typed "/..." commands."""
+    action = str(row["action"]).upper()
+    if action != "CONTROL":
+        return action
+    name = str(_parse_payload(row["payload"]).get("name", ""))
+    return {
+        "/new": "CREATE_SESSION",
+        "/stop": "INTERRUPT",
+        "/end": "TERMINATE",
+        "/resume": "RESUME",
+        "/mode": "SET_MODE",
+    }.get(name, "")
+
+
+def _parse_payload(raw: object) -> dict[str, Any]:
+    """commands.payload is a JSON string in SQLite; tolerate junk defensively."""
+    if not raw:
+        return {}
+    if isinstance(raw, dict):
+        return dict(raw)
+    try:
+        parsed = json.loads(str(raw))
+    except (ValueError, TypeError):
+        logger.warning("Command payload is not valid JSON — treating as empty")
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def seq_suffix() -> int:
+    global _seq_counter
+    _seq_counter += 1
+    return _seq_counter
