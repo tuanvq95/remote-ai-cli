@@ -1,0 +1,143 @@
+/**
+ * Runs the real Apps Script sources against an in-memory spreadsheet so pytest
+ * can drive the sheet <-> agent contract. One JSON request per stdin line.
+ */
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
+
+const src = join(dirname(fileURLToPath(import.meta.url)), '..', 'appsscript');
+
+function makeSheet(name) {
+  const cells = [];
+  let maxRows = 100;
+  const read = (r, c) => (cells[r - 1] && cells[r - 1][c - 1]) ?? '';
+  const write = (r, c, v) => {
+    if (r > maxRows) throw new Error('row out of range');
+    (cells[r - 1] ??= [])[c - 1] = typeof v === 'string' && v.startsWith("'") ? v.slice(1) : v;
+  };
+  const lastRow = () => {
+    for (let i = cells.length; i > 0; i--) {
+      if ((cells[i - 1] ?? []).some((v) => v !== undefined && v !== '')) return i;
+    }
+    return 0;
+  };
+  const range = (row, col, nr = 1, nc = 1) => {
+    const self = {
+      getRow: () => row,
+      getColumn: () => col,
+      getNumRows: () => nr,
+      getSheet: () => sheet,
+      getValue: () => read(row, col),
+      getValues: () =>
+        Array.from({ length: nr }, (_, i) => Array.from({ length: nc }, (_, j) => read(row + i, col + j))),
+      setValue: (v) => (write(row, col, v), self),
+      setValues: (values) => {
+        values.forEach((line, i) => line.forEach((v, j) => write(row + i, col + j, v)));
+        return self;
+      },
+      clearContent: () => {
+        for (let i = 0; i < nr; i++) for (let j = 0; j < nc; j++) if (read(row + i, col + j) !== '') write(row + i, col + j, '');
+        return self;
+      },
+    };
+    for (const m of ['merge', 'setNumberFormat', 'setBorder', 'setWrap', 'setVerticalAlignment']) self[m] = () => self;
+    return self;
+  };
+  const sheet = {
+    getName: () => name,
+    getRange: (a, b, c, d) => (typeof a === 'string' ? range(2, 6) : range(a, b, c, d)),
+    getDataRange: () => {
+      const width = Math.max(1, ...cells.map((line) => (line ?? []).length));
+      return range(1, 1, Math.max(1, lastRow()), width);
+    },
+    getLastRow: lastRow,
+    getMaxRows: () => maxRows,
+    insertRowsAfter: (_after, count) => (maxRows += count),
+    appendRow: (line) => line.forEach((v, j) => write(lastRow() + (j ? 0 : 1), j + 1, v)),
+    clearContents: () => (cells.length = 0),
+    hideSheet: () => {},
+    showSheet: () => {},
+    getMaxColumns: () => 26,
+    hideColumns: () => {},
+    setColumnWidth: () => {},
+    setFrozenRows: () => {},
+  };
+  return sheet;
+}
+
+const sheets = {};
+const props = {};
+let uuid = 0;
+const spreadsheet = {
+  getSheetByName: (n) => sheets[n] ?? null,
+  insertSheet: (n) => (sheets[n] = makeSheet(n)),
+  deleteSheet: (s) => delete sheets[s.getName()],
+};
+const ctx = vm.createContext({
+  console: { error: (...a) => process.stderr.write(a.join(' ') + '\n') },
+  Logger: { log: () => {} },
+  Utilities: { getUuid: () => `0000-${++uuid}` },
+  SpreadsheetApp: { getActiveSpreadsheet: () => spreadsheet },
+  PropertiesService: {
+    getScriptProperties: () => ({
+      getProperty: (k) => props[k] ?? null,
+      setProperty: (k, v) => (props[k] = v),
+    }),
+  },
+  LockService: { getScriptLock: () => ({ waitLock: () => {}, releaseLock: () => {} }) },
+  ContentService: {
+    createTextOutput: (s) => ({ setMimeType: () => ({ text: s }) }),
+    MimeType: { JSON: 'json' },
+  },
+});
+for (const file of ['Config', 'DataStore', 'Commands', 'OnEdit', 'Views', 'WebAppApi', 'Setup']) {
+  vm.runInContext(readFileSync(join(src, `${file}.js`), 'utf8'), ctx, { filename: `${file}.js` });
+}
+ctx.setupRai();
+const ui = () => sheets['Điều khiển'];
+const edit = (row, column, value) => {
+  const range = ui().getRange(row, column);
+  range.setValue(value);
+  ctx.onEdit({ range, value });
+};
+
+const handlers = {
+  type: ({ text, repeat }) => {
+    if (!repeat) delete props.last_input; // the user waited before typing again
+    edit(2, 6, text);
+  },
+  note: ({ row, value }) => edit(row, 9, value),
+  cell: ({ row, column, value }) => {
+    const range = ui().getRange(row, column);
+    if (value !== undefined) range.setValue(value);
+    return range.getValue();
+  },
+  post: ({ body }) =>
+    JSON.parse(ctx.doPost({ postData: { contents: JSON.stringify({ ...body, token: props.AGENT_TOKEN }) } }).text),
+  view: () => {
+    const last = Math.max(4, ui().getLastRow());
+    const block = (col, width) =>
+      ui().getRange(4, col, last - 3, width).getValues().filter((l) => l.some((v) => v !== ''));
+    return {
+      header: ui().getRange(1, 6).getValue(),
+      input: ui().getRange(2, 6).getValue(),
+      sessions: block(1, 4),
+      history: block(6, 6),
+      sheets: Object.keys(sheets).sort(),
+    };
+  },
+};
+
+createInterface({ input: process.stdin }).on('line', (line) => {
+  let reply;
+  try {
+    const request = JSON.parse(line);
+    reply = { ok: handlers[request.op](request) ?? null };
+  } catch (err) {
+    reply = { error: String(err.stack || err) };
+  }
+  process.stdout.write(JSON.stringify(reply) + '\n');
+});

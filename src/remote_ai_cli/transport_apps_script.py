@@ -17,7 +17,7 @@ import logging
 import threading
 from typing import Any
 
-from remote_ai_cli.apps_script_client import AppsScriptClient
+from remote_ai_cli.apps_script_client import AppsScriptClient, AppsScriptError
 from remote_ai_cli.transport import RemoteCommand
 
 logger = logging.getLogger(__name__)
@@ -200,6 +200,17 @@ class AppsScriptTransport:
 
     def health_check(self) -> bool:
         return self.client.health_check()
+
+    def setup_layout(self) -> None:
+        """Best-effort: a wrong layout must not keep the agent from starting."""
+        try:
+            self.client.setup_layout()
+        except AppsScriptError as exc:
+            logger.warning(
+                "Sheet layout setup failed (%s); deploy a new Web App version "
+                "or run setupRai in the Apps Script editor",
+                exc,
+            )
 
     def purge_output_rows(self, cutoff_iso: str) -> None:
         self.client.sync(purge_before=cutoff_iso)
