@@ -1,7 +1,8 @@
 """Sheet names and column schemas for the Google Sheets protocol.
 
 Single source of truth shared by Python agent and (by convention) Apps Script.
-See docs/sheets-schema.md for the human-readable version.
+Legacy v1/v2 schema (direct Sheets API). Kept for the legacy transport only;
+the v3.0 sheet layout is defined in appsscript/Config.js.
 """
 
 from __future__ import annotations
