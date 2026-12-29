@@ -1,74 +1,61 @@
 # Remote AI Controller
 
-Điều khiển AI coding agent (Claude Code, Codex CLI) chạy trên máy A từ Google Sheets Sidebar trên máy B — không cần truy cập trực tiếp máy A.
+Điều khiển AI coding agent (Claude Code, Codex CLI) chạy trên máy A từ một
+Google Sheet trên máy B — giao diện là trang tính bình thường, gõ lệnh vào ô.
 
-**Kiến trúc:** Python Agent (máy A) ↔ Google Sheets API v4 (command queue) ↔ Google Apps Script Sidebar (máy B). Trạng thái cục bộ: SQLite.
+**Kiến trúc (v3.0):** Python Agent (máy A) ↔ Apps Script Web App (HTTPS) ↔
+Google Sheet (máy B). Không dùng Google Cloud project, service account hay
+Sheets API. Trạng thái cục bộ: SQLite.
 
 📋 Development plan: `.claude/.task/main.md` · Sprint tracking: `.claude/.task/sprints/SPRINT_PLAN.md`
 
 ## Trạng thái
 
-✅ **MVP code-complete** (S1–S7): Sheets A↔B communication, SQLite persistence,
-agent core, Claude + Codex adapters, multi-session, Sidebar UI, output sync,
-approval workflow, recovery, Windows deployment scripts.
-Còn lại: verify với spreadsheet thật + `codex login` (cần thao tác tay).
+✅ **Code-complete S1–S5** (chưa chạy thật — cần deploy + smoke test):
+- S1: sửa 10 lỗi lõi (whitelist, approval không chặn loop, path traversal, output dupes, resume, SQLite lock)
+- S2: Apps Script Web App (`doPost` sync/claim, token, `onEdit`, sheet 3 vùng)
+- S3: Agent nối Web App — prompt + lệnh `/new` `/stop` `/end` `/resume` `/open` `/ok` `/no`, polling thích ứng
+- S4: approval giữa turn cho Codex (`/ok` `/no`), multi-session isolation
+- S5: recovery tests, health check, docs
 
 ## Tính năng
 
-- 🖥️ Điều khiển Claude Code + Codex CLI từ xa qua Google Sheets Sidebar
-- 📡 Command queue: idempotent, claim trước khi chạy, TTL expiry
-- 🔒 Security: project whitelist, cwd whitelist, approval workflow (APPROVE/DENY + timeout + audit)
-- 💾 SQLite là truth — mất mạng không mất lịch sử; output buffer + retry
-- ♻️ Recovery: boot reconciliation, provider thread resume, worker health monitoring
+- 📱 Điều khiển Claude Code + Codex từ Google Sheet: gõ lệnh vào ô, không sidebar
+- 📡 Command queue qua Web App: idempotent, claim atomic (LockService), TTL expiry
+- 🔒 Security: project whitelist ở máy A (nguồn duy nhất), directory-aware path check, approval workflow với timeout + audit, escape công thức
+- 💾 SQLite là truth — mất mạng không mất lịch sử; output buffer + retry + backoff
+- ♻️ Recovery: boot reconciliation, resume session qua provider_session_id, worker health
 - 🪟 Windows deployment: Task Scheduler auto-start, watchdog, health check, upgrade + backup
 
 ## Cấu trúc
 
 ```
 ├── src/remote_ai_cli/       # Python agent (máy A)
-│   ├── agent_core.py        # poll/claim/dispatch + output sync + approvals
-│   ├── session_manager.py   # multi-session lifecycle
-│   ├── approval_manager.py  # M11 approval workflow
-│   ├── providers/           # claude_provider.py, codex_provider.py
-│   ├── sheets_client.py     # Sheets API + retry/backoff
-│   └── config.py            # config.yaml + .env (pydantic)
-├── appsscript/              # Apps Script Sidebar (máy B) — copy vào editor
-├── scripts/                 # install / run / stop / health / upgrade (PowerShell)
-├── docs/
-│   ├── manual-setup.md      # Google Cloud setup (thao tác tay, 1 lần)
-│   ├── installation.md      # Cài đặt + vận hành máy A
-│   ├── user-guide.md        # Sử dụng Sidebar từ máy B
-│   ├── troubleshooting.md   # Symptoms → fixes
-│   └── sheets-schema.md     # Protocol giữa 2 máy
-├── spikes/                  # Evidence spikes (claude headless, codex app-server)
-└── tests/                   # 116 tests — unit + E2E scenarios
+│   ├── agent_core.py        # poll/claim/dispatch + approvals + adaptive polling
+│   ├── session_manager.py   # multi-session lifecycle + resume
+│   ├── apps_script_client.py# Web App HTTP client (retry, backoff, single-flight)
+│   ├── transport_apps_script.py # v3.0 transport
+│   ├── providers/           # claude (headless stream-json), codex (app-server JSON-RPC)
+│   ├── projects.py          # whitelist từ config (authoritative)
+│   └── db.py                # SQLite (WAL, lock, migration)
+├── appsscript/              # Apps Script (máy B): WebAppApi, DataStore, Views, OnEdit, Setup
+│   └── tests/               # node --test cho logic thuần
+├── scripts/                 # install / run / stop / health-check / upgrade
+├── docs/                    # appsscript-deploy, installation, user-guide, troubleshooting
+└── tests/                   # pytest (155 tests)
 ```
 
-## Cài đặt nhanh (máy A)
+## Bắt đầu nhanh
 
-```powershell
-# 1. Google Cloud + spreadsheet: làm theo docs/manual-setup.md
-# 2. Cài đặt:
-powershell -ExecutionPolicy Bypass -File scripts\install.ps1
-# 3. Điền .env, rồi:
-Start-ScheduledTask -TaskName RAI-Agent
-```
-
-Chi tiết: [docs/installation.md](docs/installation.md).
+1. Deploy Apps Script: [docs/appsscript-deploy.md](docs/appsscript-deploy.md)
+2. Cài agent máy A: [docs/installation.md](docs/installation.md)
+3. Cách dùng: [docs/user-guide.md](docs/user-guide.md)
 
 ## Phát triển
 
 ```powershell
-pytest                              # 116 tests
-.venv\Scripts\python.exe -m pytest --cov=remote_ai_cli   # coverage
-ruff check . && ruff format .       # lint
-mypy src                            # type check
+.venv\Scripts\python.exe -m pytest tests      # 155 tests
+.venv\Scripts\python.exe -m mypy src          # strict
+.venv\Scripts\python.exe -m ruff check src tests
+node --test appsscript/tests/logic.test.mjs appsscript/tests/webapp.test.mjs
 ```
-
-## Tài liệu
-
-- [Manual setup — Google Cloud + Spreadsheet](docs/manual-setup.md)
-- [Installation & operations](docs/installation.md)
-- [User guide — máy B](docs/user-guide.md)
-- [Troubleshooting](docs/troubleshooting.md)
-- [Sheets protocol schema](docs/sheets-schema.md)
