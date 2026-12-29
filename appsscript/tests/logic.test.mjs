@@ -28,14 +28,16 @@ test('safeText escapes formula injection', () => {
   assert.equal(C.safeText('+cmd'), "'+cmd");
   assert.equal(C.safeText('-cmd'), "'-cmd");
   assert.equal(C.safeText('@x'), "'@x");
-  assert.equal(C.safeText('plain text'), 'plain text');
+  assert.equal(C.safeText('plain text'), "'plain text");
+  assert.equal(C.safeText('50%'), "'50%"); // would be stored as 0.5
+  assert.equal(C.safeText("'quoted"), "''quoted"); // keeps the user's own quote
   assert.equal(C.safeText(null), '');
   assert.equal(C.safeText(undefined), '');
 });
 
 test('safeText truncates oversized cells', () => {
   const out = C.safeText('x'.repeat(60000));
-  assert.equal(out.length, 45000);
+  assert.equal(out.length, 45001); // 45000 + the text marker
 });
 
 test('parseCommand classifies prompts and controls', () => {

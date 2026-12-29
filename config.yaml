@@ -1,8 +1,8 @@
 # Remote AI Controller – Agent configuration
 # Secrets (web app URL, agent token) come from .env, NOT this file.
 
-# Apps Script Web App connection (v3.0). url comes from RAI_WEBAPP_URL in .env;
-# the token from RAI_AGENT_TOKEN. Leave empty to use the legacy Sheets API.
+# Apps Script Web App connection (v3.0). url comes from RAI_WEBAPP_URL in .env,
+# the token from RAI_AGENT_TOKEN.
 apps_script:
   request_timeout_seconds: 30
   max_retries: 3
@@ -14,8 +14,6 @@ host:
   heartbeat_interval_seconds: 30
 
 polling:
-  # Legacy fixed interval (used when no session activity context).
-  command_interval_seconds: 5
   # Output flush interval — batch writes go out at this cadence.
   output_flush_interval_seconds: 4
   # Max output rows appended per flush (Sheets cell limit ~50k chars each).
@@ -38,11 +36,11 @@ logging:
   backup_count: 5
 
 agent:
-  # Command must be claimed before execution; expired pending commands are skipped.
+  # A command that waited longer than this (machine A was off) is refused, not run late.
   command_ttl_seconds: 300
   # M08: maximum concurrent sessions on this host.
   max_sessions: 10
-  # M10: purge synced events + OUTPUT sheet rows older than N days (0 = forever).
+  # M10: purge synced events + sheet history older than N days (0 = forever).
   output_retention_days: 7
   # Whitelisted projects (S1-2): the ONLY source of the project list.
   # The sheet and command payloads cannot add or enable a project.
@@ -59,10 +57,9 @@ agent:
   #   - D:\_Project
   project_root_dirs: []
 
-  # M11: commands that must wait for an explicit APPROVE/DENY command before
+  # M11: commands that must wait for /ok or /no before
   # executing. Empty = none (whitelist + TTL already gate everything else).
-  # e.g. [TERMINATE] — approval row appears in APPROVALS sheet; machine B
-  # answers with APPROVE/DENY (or edits the APPROVALS sheet directly).
+  # e.g. [TERMINATE] — /end then waits for /ok or /no on the sheet.
   approve_actions: []
   # Command-level approval TTL: PENDING approvals older than this are TIMEOUT.
   approval_timeout_seconds: 600
@@ -87,7 +84,7 @@ agent:
     exe: ""
     # "never" = unattended (no mid-turn prompts). "on-request" = codex asks
     # approval mid-turn; those requests now create approvals rows (S4/B5)
-    # answered with /ok /no from the sheet or the APPROVE/DENY actions.
+    # answered with /ok /no from the sheet.
     approval_policy: never
     # "read-only" | "workspace-write" | "danger-full-access"
     sandbox: workspace-write
