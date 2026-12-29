@@ -66,8 +66,15 @@ class SessionProvider(Protocol):
 
     name: str
 
-    def start(self, session_id: str, cwd: str) -> ProviderSession:
-        """Create (or lazily attach to) a provider session. Must not block long."""
+    def start(
+        self, session_id: str, cwd: str, resume: str | None = None, mode: str = ""
+    ) -> ProviderSession:
+        """Create (or lazily attach to) a provider session. Must not block long.
+
+        `resume` is the persisted provider session id from a previous run;
+        providers reattach to it when given (M12 / B8). `mode` overrides the
+        configured permission mode (claude) or sandbox (codex) for /mode.
+        """
         ...
 
     def send_prompt(self, session: ProviderSession, prompt: str) -> None:
