@@ -22,6 +22,8 @@ Chạy một lần trên Google Sheet của bạn. Code nằm trong [appsscript/
    (Không có menu riêng trên Sheet.)
 2. Quay lại Sheet: chỉ có một sheet hiển thị `Điều khiển`, ô nhập ở `F2`.
    `_data` được ẩn. Chạy lại `setupRai` không xóa lịch sử và lệnh mẫu.
+   Sau đó, mỗi lần agent máy A khởi động và kết nối được, bố cục tự được dựng/sửa
+   lại (action `setup`); sheet mặc định còn trống (`Sheet1`, …) bị xóa.
 3. Lấy token: **Project Settings → Script properties → `AGENT_TOKEN`**, copy vào
    `.env` máy A (`RAI_AGENT_TOKEN`). Token không được ghi vào log.
 

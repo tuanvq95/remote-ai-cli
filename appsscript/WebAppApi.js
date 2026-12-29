@@ -1,14 +1,14 @@
 /**
  * WebAppApi.js — doPost(e): the machine-A <-> Apps Script HTTP API.
  *
- * Request:  POST {"token": "...", "action": "sync"|"claim", "host_id": "...", ...}
+ * Request:  POST {"token": "...", "action": "sync"|"claim"|"setup", "host_id": "...", ...}
  * Response: {"success": true, ...} | {"success": false, "error": "..."}
  *
  * Security (main.md §4.3): token from Script Properties; constant-time compare;
  * token never logged, never in the URL query string.
  */
 
-const WEBAPP_ACTIONS = new Set(['sync', 'claim']);
+const WEBAPP_ACTIONS = new Set(['sync', 'claim', 'setup']);
 
 function doPost(e) {
   let body;
@@ -29,6 +29,11 @@ function doPost(e) {
 
   try {
     const result = withStore(function (store) {
+      if (action === 'setup') {
+        applyLayout_();
+        renderAll_(store);
+        return {};
+      }
       if (action === 'claim') {
         const claimed = handleClaim_(store, body);
         if (claimed.command) renderAll_(store);
