@@ -1,24 +1,19 @@
 [project]
 name = "remote-ai-cli"
 version = "0.1.0"
-description = "Remote AI Controller: drive Claude Code / Codex CLI on a remote Windows host via Google Sheets"
+description = "Remote AI Controller: drive Claude Code / Codex CLI on a remote Windows host from a Google Sheet"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "google-api-python-client>=2.100",
-    "google-auth>=2.23",
-    "google-auth-httplib2>=0.2",
     "pyyaml>=6.0",
     "python-dotenv>=1.0",
     "pydantic>=2.5",
-    "tenacity>=8.2",
-    "pywinpty>=2.0; sys_platform == 'win32'",
+    "requests>=2.31",
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest>=8.0",
-    "pytest-asyncio>=0.23",
     "ruff>=0.4",
     "mypy>=1.10",
     "types-pyyaml",

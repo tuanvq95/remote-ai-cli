@@ -28,7 +28,7 @@ Script làm gì (idempotent, chạy lại được khi upgrade):
 
 ```
 RAI_WEBAPP_URL=https://script.google.com/macros/s/.../exec
-RAI_AGENT_TOKEN=<token từ Apps Script log>
+RAI_AGENT_TOKEN=<AGENT_TOKEN trong Script properties>
 ```
 
 `config.yaml` (không chứa secret):

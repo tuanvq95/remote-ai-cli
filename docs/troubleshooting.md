@@ -16,8 +16,9 @@ Dò theo triệu chứng → nguyên nhân → cách sửa. Bắt đầu từ
 
 | Triệu chứng | Nguyên nhân | Sửa |
 |---|---|---|
-| `unauthorized` trong log | Token sai / đã rotate | Copy lại token từ Apps Script log (`ensureToken_`), cập nhật `.env` |
+| `unauthorized` trong log | Token sai / đã rotate | Copy lại `AGENT_TOKEN` từ Project Settings → Script properties, cập nhật `.env` |
 | `HTTP 403` | Deployment bị xóa / đổi access | Deploy lại Web App (Execute as Me, Anyone) |
+| Lệnh báo `quá hạn` | Máy A tắt hoặc mất mạng lâu hơn `agent.command_ttl_seconds` (300s) | Gõ lại lệnh, hoặc tăng giá trị này |
 | Chậm / timeout | Apps Script cold start | Bình thường; agent tự retry với backoff. Nếu kéo dài: kiểm tra quota trong Apps Script exec dashboard |
 | Lệnh gõ không được nhận | Ô nhập không phải F2 / sheet khác tên | Kiểm tra sheet `Điều khiển`, ô F2; chạy `setupRai` trong editor nếu thiếu |
 
