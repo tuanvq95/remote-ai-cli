@@ -38,6 +38,3 @@ Thumbs.db
 
 # Local task notes (keep sprint plan tracked, ignore scratch)
 .claude/.task/scratch/
-
-# Test scratch
-tests/_tmp_s5/
