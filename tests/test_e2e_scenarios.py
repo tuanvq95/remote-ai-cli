@@ -13,8 +13,8 @@ from typing import Any
 
 import pytest
 
+from fakes import FUTURE, FakeTransport, remote_cmd
 from remote_ai_cli.agent_core import AgentCore
-from remote_ai_cli.command_reader import Command
 from remote_ai_cli.config import (
     AgentConfig,
     AppConfig,
@@ -31,32 +31,7 @@ from remote_ai_cli.providers.base import (
 from remote_ai_cli.repositories import STATUS_DONE, STATUS_FAILED
 from remote_ai_cli.session_manager import SessionManager
 
-FUTURE = "2999-01-01T00:00:00+00:00"
 WORKDIR = "C:\\code\\proj-a"
-
-
-class FakeSheets:
-    def __init__(self) -> None:
-        self.appended: list[tuple[str, list]] = []
-        self.updates: list[dict] = []
-        self.sheets: dict[str, list[list[str]]] = {}
-
-    def read_sheet(self, sheet: str) -> list[list[str]]:
-        return self.sheets.get(sheet, [])
-
-    def append_rows(self, sheet: str, rows: list, **kwargs: object) -> None:
-        self.appended.append((sheet, rows))
-
-    def batch_update(self, data: list[dict], **kwargs: object) -> None:
-        self.updates.extend(data)
-
-
-class FakeReader:
-    def __init__(self) -> None:
-        self.commands: list[Command] = []
-
-    def fetch_pending(self) -> list[Command]:
-        return self.commands
 
 
 class ScriptedProvider:
@@ -117,23 +92,18 @@ class ScriptedProvider:
 
 @pytest.fixture
 def env(tmp_path: Path):
-    """Core + fake sheets/reader/provider + seeded whitelisted project."""
+    """Core + fake transport/provider + seeded whitelisted project."""
     cfg = AppConfig(
         host=HostConfig(id="h1", name="test"),
         polling=PollingConfig(),
         logging=LoggingConfig(),
         agent=AgentConfig(command_ttl_seconds=300),
-        spreadsheet_id="x",
-        credentials_path="x",
     )
     db = Database(tmp_path / "agent.sqlite")
-    sheets = FakeSheets()
-    reader = FakeReader()
-    from remote_ai_cli.transport import SheetsAPIAdapter
-
+    transport = FakeTransport()
     core = AgentCore(
         cfg=cfg,
-        transport=SheetsAPIAdapter(reader=reader, sheets=sheets),  # type: ignore[arg-type]
+        transport=transport,
         db=db,
     )
     provider = ScriptedProvider()
@@ -150,19 +120,9 @@ def env(tmp_path: Path):
     )
 
     def send(action: str, payload: dict, command_id: str, session_id: str = "") -> None:
-        reader.commands.append(
-            Command(
-                command_id=command_id,
-                created_at=FUTURE,
-                host_id="h1",
-                session_id=session_id,
-                action=action,
-                payload=payload,
-                row_index=len(reader.commands) + 2,
-            )
-        )
+        transport.commands.append(remote_cmd(action, payload, session_id, command_id))
 
-    return core, db, sheets, reader, provider, send
+    return core, db, transport, provider, send
 
 
 def poll(core) -> None:
@@ -171,7 +131,7 @@ def poll(core) -> None:
 
 def test_e2e_02_04_05_create_and_prompt(env) -> None:
     """E2E-02/04: CREATE_SESSION then SEND_PROMPT reaches the provider."""
-    core, db, _sheets, _reader, prov, send = env
+    core, db, _t, prov, send = env
     send("CREATE_SESSION", {"provider": "claude", "project_id": "proj-a"}, "c1")
     poll(core)
     sid = db.one("SELECT session_id FROM sessions")["session_id"]
@@ -184,7 +144,7 @@ def test_e2e_02_04_05_create_and_prompt(env) -> None:
 
 
 def test_e2e_07_second_prompt_same_session(env) -> None:
-    core, db, _s, _r, prov, send = env
+    core, db, _t, prov, send = env
     send("CREATE_SESSION", {"provider": "claude", "project_id": "proj-a"}, "c1")
     poll(core)
     sid = db.one("SELECT session_id FROM sessions")["session_id"]
@@ -195,7 +155,7 @@ def test_e2e_07_second_prompt_same_session(env) -> None:
 
 
 def test_e2e_08_09_interrupt_routes(env) -> None:
-    core, db, _s, _r, prov, send = env
+    core, db, _t, prov, send = env
     send("CREATE_SESSION", {"provider": "claude", "project_id": "proj-a"}, "c1")
     poll(core)
     sid = db.one("SELECT session_id FROM sessions")["session_id"]
@@ -206,7 +166,7 @@ def test_e2e_08_09_interrupt_routes(env) -> None:
 
 def test_e2e_10_multi_session_isolation(env) -> None:
     """Two sessions: prompts and interrupts never cross."""
-    core, _db, _s, _r, prov, send = env
+    core, _db, _t, prov, send = env
     send("CREATE_SESSION", {"provider": "claude", "project_id": "proj-a", "session_id": "sA"}, "c1")
     send("CREATE_SESSION", {"provider": "claude", "project_id": "proj-a", "session_id": "sB"}, "c2")
     poll(core)
@@ -220,7 +180,7 @@ def test_e2e_10_multi_session_isolation(env) -> None:
 
 
 def test_e2e_10_terminate_one_keeps_other(env) -> None:
-    core, db, _s, _r, prov, send = env
+    core, db, _t, prov, send = env
     send("CREATE_SESSION", {"provider": "claude", "project_id": "proj-a", "session_id": "sA"}, "c1")
     send("CREATE_SESSION", {"provider": "claude", "project_id": "proj-a", "session_id": "sB"}, "c2")
     poll(core)
@@ -239,7 +199,7 @@ def test_e2e_10_terminate_one_keeps_other(env) -> None:
 
 def test_e2e_13_large_output_no_loss_through_sync(env) -> None:
     """Many events -> batched flush keeps everything, order intact."""
-    core, db, sheets, _r, prov, send = env
+    core, db, transport, prov, send = env
     send("CREATE_SESSION", {"provider": "claude", "project_id": "proj-a"}, "c1")
     poll(core)
     sid = db.one("SELECT session_id FROM sessions")["session_id"]
@@ -251,40 +211,29 @@ def test_e2e_13_large_output_no_loss_through_sync(env) -> None:
     # Each flush sends up to max_rows_per_flush; drain until the log is empty.
     for _ in range(5):
         core.flush_output_once()
-    output_appends = [a for a in sheets.appended if a[0] == "OUTPUT"]
-    total_rows = sum(len(rows) for (_, rows) in output_appends)
+    total_rows = sum(len(rows) for rows in transport.output)
     assert total_rows >= 120
     assert core.event_repo.unsynced() == []
     # Order preserved: seqs are gapless and monotonic in the sheet rows
-    seqs = [int(r[1]) for (_, rows) in output_appends for r in rows]
+    seqs = [int(r[1]) for rows in transport.output for r in rows]
     assert seqs == sorted(seqs)
     assert len(set(seqs)) == len(seqs)  # no duplicates
 
 
 def test_e2e_11_offline_then_online_keeps_history(env) -> None:
     """Flush fails (offline) -> events kept unsynced -> later flush delivers."""
-    core, db, _sheets, _r, prov, send = env
-
-    class BrokenSheets(FakeSheets):
-        broken = True
-
-        def append_rows(self, sheet, rows, **kw):
-            if BrokenSheets.broken:
-                raise ConnectionError("network down")
-            super().append_rows(sheet, rows, **kw)
-
-    core.transport.sheets = BrokenSheets()  # type: ignore[assignment]
+    core, db, transport, prov, send = env
     send("CREATE_SESSION", {"provider": "claude", "project_id": "proj-a"}, "c1")
     poll(core)
     sid = db.one("SELECT session_id FROM sessions")["session_id"]
     send("SEND_PROMPT", {"prompt": "x"}, "c2", session_id=sid)
     poll(core)
+    transport.offline = True
     prov.complete_turn(sid, "answer")
     core.flush_output_once()  # fails silently
     assert len(core.event_repo.unsynced()) > 0  # E2E-11: history kept
     # Come back online
-    core.transport.sheets.appended.clear()  # type: ignore[union-attr]
-    BrokenSheets.broken = False
+    transport.offline = False
     core.flush_output_once()
     assert core.event_repo.unsynced() == []
 
@@ -292,7 +241,7 @@ def test_e2e_11_offline_then_online_keeps_history(env) -> None:
 def test_e2e_12_restart_recovers_state(env) -> None:
     """Simulated agent restart: sessions -> ERROR, claimed cmds -> FAILED,
     provider_session_id kept for resume (M12)."""
-    core, db, _s, _r, _prov, send = env
+    core, db, _t, _prov, send = env
     send("CREATE_SESSION", {"provider": "claude", "project_id": "proj-a"}, "c1")
     poll(core)
     sid = db.one("SELECT session_id FROM sessions")["session_id"]
@@ -311,13 +260,9 @@ def test_e2e_12_restart_recovers_state(env) -> None:
     repo.claim("crash-c", "h1")
 
     # New AgentCore over the same DB = restart.
-    from remote_ai_cli.transport import SheetsAPIAdapter
-
     core2 = AgentCore(
         cfg=core.cfg,
-        transport=SheetsAPIAdapter(  # type: ignore[arg-type]
-            reader=core.transport.reader, sheets=core.transport.sheets
-        ),
+        transport=FakeTransport(),
         db=db,
     )
     core2.manager = SessionManager(
@@ -336,7 +281,7 @@ def test_e2e_12_restart_recovers_state(env) -> None:
 
 
 def test_e2e_14_duplicate_command_not_reexecuted(env) -> None:
-    core, _db, _s, _r, prov, send = env
+    core, _db, _t, prov, send = env
     send("CREATE_SESSION", {"provider": "claude", "project_id": "proj-a"}, "dup-1")
     poll(core)
     n_before = len(prov.handles)
@@ -346,7 +291,7 @@ def test_e2e_14_duplicate_command_not_reexecuted(env) -> None:
 
 
 def test_e2e_15_invalid_project_rejected(env) -> None:
-    core, db, _s, _r, prov, send = env
+    core, db, _t, prov, send = env
     send("CREATE_SESSION", {"provider": "claude", "project_id": "proj-evil"}, "c1")
     poll(core)
     row = db.one("SELECT status, error FROM commands WHERE command_id='c1'")
@@ -361,7 +306,7 @@ def test_e2e_16_denied_approval_blocks(env) -> None:
     S1-4: the sensitive command parks in WAITING_APPROVAL and poll_once
     returns immediately; the decision resumes it on the next tick.
     """
-    core, db, _s, _r, prov, send = env
+    core, db, _t, prov, send = env
     # make SEND_PROMPT sensitive
     core.cfg.agent.approve_actions = ["SEND_PROMPT"]
     send("CREATE_SESSION", {"provider": "claude", "project_id": "proj-a", "session_id": "sX"}, "c1")
@@ -372,7 +317,7 @@ def test_e2e_16_denied_approval_blocks(env) -> None:
     parked = db.one("SELECT status FROM commands WHERE command_id='c2'")
     assert parked["status"] == "WAITING_APPROVAL"
     aid = db.one("SELECT approval_id FROM approvals WHERE status='PENDING'")["approval_id"]
-    core.approvals.decide_from_sheet(aid, "DENIED")
+    core.approvals.decide(aid, "DENIED")
     assert core.resume_pending_approvals() == 1
     assert prov.prompts == []
     row = db.one("SELECT status FROM commands WHERE command_id='c2'")
@@ -381,7 +326,7 @@ def test_e2e_16_denied_approval_blocks(env) -> None:
 
 def test_ping_and_pong_event(env) -> None:
     """E2E-01-ish: PING completes and pong lands in the event log."""
-    core, db, _s, _r, _p, send = env
+    core, db, _t, _p, send = env
     send("PING", {}, "c-ping")
     poll(core)
     chunks = [r["chunk"] for r in db.query("SELECT chunk FROM events")]

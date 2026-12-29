@@ -342,7 +342,59 @@ def test_setup_repairs_layout_and_keeps_history(tmp_path: Path, bridge: Bridge) 
     assert bridge.call("view")["history"] == before
 
 
+def _samples(bridge: Bridge) -> list[list[str]]:
+    return [
+        [bridge.call("cell", row=row, column=column) for column in range(13, 17)]
+        for row in (19, 20)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("op", "args"), [("deleteRow", {"row": 6}), ("insertColumn", {"column": 3})]
+)
+def test_setup_keeps_samples_when_cells_shift(
+    tmp_path: Path, bridge: Bridge, op: str, args: dict[str, int]
+) -> None:
+    env = Env(tmp_path, bridge)
+    env.type("/help")
+    history = bridge.call("view")["history"]
+    for column, value in enumerate(["/fix", "Sửa lỗi", "Fix {noidung}", "=x"], start=13):
+        bridge.call("cell", row=20, column=column, value=value)
+    samples = _samples(bridge)
+    bridge.call(op, **args)
+
+    env.transport.setup_layout()
+
+    assert _samples(bridge) == samples
+    assert bridge.call("cell", row=18, column=13) == "Lệnh"
+    assert bridge.call("view")["history"] == history
+
+
+def test_setup_does_not_restore_deleted_sample(tmp_path: Path, bridge: Bridge) -> None:
+    env = Env(tmp_path, bridge)
+    for column in range(13, 17):
+        bridge.call("cell", row=19, column=column, value="")
+    env.transport.setup_layout()
+    assert _samples(bridge)[0] == ["", "", "", ""]
+
+
+def test_agent_setup_never_deletes_sheets(tmp_path: Path, bridge: Bridge) -> None:
+    env = Env(tmp_path, bridge)
+    bridge.call("addSheet", name="Sheet1")
+    env.transport.setup_layout()
+    assert "Sheet1" in bridge.call("view")["sheets"]
+
+
 def test_setup_failure_does_not_raise(tmp_path: Path, bridge: Bridge) -> None:
     env = Env(tmp_path, bridge)
     env.client.offline = True
     env.transport.setup_layout()
+
+
+def test_values_that_look_like_numbers_or_dates_survive(env: Env) -> None:
+    env.type("/new proj-a claude", "1/2")
+    env.tick()
+    assert ("prompt", env.session_id(), "1/2") in env.claude.calls
+    env.claude.finish(env.session_id(), "50%")
+    env.tick()
+    assert env.row("1/2")[REPLY] == "50%"
