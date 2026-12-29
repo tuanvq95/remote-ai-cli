@@ -50,10 +50,13 @@ class ApprovalManager:
         host_id: str,
         timeout_seconds: int = 600,
         on_event: _OutputSink | None = None,
+        provider_timeout_seconds: float | None = None,
     ) -> None:
         self.db = db
         self.host_id = host_id
         self.timeout_seconds = timeout_seconds
+        # Mid-turn provider requests block a running turn: own, shorter limit.
+        self.provider_timeout_seconds = provider_timeout_seconds or timeout_seconds
         self._on_event = on_event
 
     # --- SQLite CRUD ---------------------------------------------------------
@@ -64,14 +67,19 @@ class ApprovalManager:
         command_id: str,
         action: str,
         detail: str,
+        provider_approval_id: str = "",
     ) -> str:
-        """Register a PENDING approval; returns approval_id."""
+        """Register a PENDING approval; returns approval_id.
+
+        `provider_approval_id` links a command-level approval to a live
+        provider (mid-turn) approval so a decision can be answered on both.
+        """
         approval_id = f"apr-{uuid.uuid4()}"
         self.db.execute(
             """INSERT INTO approvals
                (approval_id, created_at, host_id, session_id, command_id,
-                action, detail, status)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                action, detail, status, provider_approval_id)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 approval_id,
                 _now(),
@@ -81,9 +89,37 @@ class ApprovalManager:
                 action,
                 detail[:4000],
                 STATUS_PENDING,
+                provider_approval_id,
             ),
         )
         return approval_id
+
+    def create_provider_request(
+        self,
+        session_id: str,
+        provider: str,
+        provider_approval_id: str,
+        detail: str,
+    ) -> str:
+        """Register a provider-level (mid-turn) approval — B5.
+
+        Codex asks mid-turn; nothing else created a row for it, so /ok /no
+        and the sheet had nothing to decide on. One row per provider request.
+        """
+        existing = self.db.one(
+            """SELECT approval_id FROM approvals
+               WHERE provider_approval_id = ? AND host_id = ? AND status = ?""",
+            (provider_approval_id, self.host_id, STATUS_PENDING),
+        )
+        if existing is not None:
+            return str(existing["approval_id"])
+        return self.create_request(
+            session_id=session_id,
+            command_id="",
+            action=f"PROVIDER:{provider}",
+            detail=detail,
+            provider_approval_id=provider_approval_id,
+        )
 
     def get(self, approval_id: str) -> sqlite3.Row | None:
         return self.db.one("SELECT * FROM approvals WHERE approval_id = ?", (approval_id,))
@@ -129,11 +165,16 @@ class ApprovalManager:
 
     def expire_timeouts(self) -> list[sqlite3.Row]:
         """Mark PENDING approvals older than timeout as TIMEOUT. Returns them."""
-        cutoff = datetime.fromtimestamp(time.time() - self.timeout_seconds, tz=UTC).isoformat()
+        now = time.time()
+        cutoff = datetime.fromtimestamp(now - self.timeout_seconds, tz=UTC).isoformat()
+        provider_cutoff = datetime.fromtimestamp(
+            now - self.provider_timeout_seconds, tz=UTC
+        ).isoformat()
         rows = self.db.query(
             """SELECT * FROM approvals
-               WHERE host_id = ? AND status = ? AND created_at < ?""",
-            (self.host_id, STATUS_PENDING, cutoff),
+               WHERE host_id = ? AND status = ?
+                 AND created_at < CASE WHEN provider_approval_id = '' THEN ? ELSE ? END""",
+            (self.host_id, STATUS_PENDING, cutoff, provider_cutoff),
         )
         for row in rows:
             self.db.execute(
