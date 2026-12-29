@@ -1,15 +1,15 @@
 /**
  * Setup.js — run setupRai() once from the Apps Script editor (no custom menu:
- * main.md §1 wants a plain-looking spreadsheet). Safe to run again: history and
+ * main.md §1 wants a plain-looking spreadsheet). The agent also rebuilds the
+ * layout at startup (Web App action "setup"). Safe to run again: history and
  * sample commands are kept.
  */
 
+const DEFAULT_SHEET_NAMES = ['Sheet1', 'Trang tính1', 'シート1'];
+const UI_COLUMN_WIDTHS = [40, 110, 60, 80, 20, 240, 80, 480, 160, 70, 40, 20, 220, 240, 180, 180];
+
 function setupRai() {
   const ss = getSpreadsheet();
-
-  const data = getDataSheet();
-  data.getRange(1, 1, 1, MAIN_HEADERS.length).setValues([MAIN_HEADERS.slice()]);
-  data.hideSheet();
 
   // Views from the previous layout are replaced by the single sheet.
   ['SESSION', 'Lệnh', 'Duyệt'].forEach(function (name) {
@@ -17,7 +17,37 @@ function setupRai() {
     if (old) ss.deleteSheet(old);
   });
 
+  withStore(function (store) {
+    applyLayout_();
+    renderAll_(store);
+  });
+  ensureToken_();
+}
+
+/**
+ * Create or repair the two sheets. Runs unattended, so it only removes a
+ * default sheet that is still empty. Caller holds the store lock.
+ */
+function applyLayout_() {
+  const ss = getSpreadsheet();
+
+  const data = getDataSheet();
+  data.getRange(1, 1, 1, MAIN_HEADERS.length).setValues([MAIN_HEADERS.slice()]);
+
   const ui = ss.getSheetByName(UI_SHEET) || ss.insertSheet(UI_SHEET, 0);
+  // The UI sheet must be visible first: Sheets refuses to hide the last one.
+  ui.showSheet();
+  data.hideSheet();
+  DEFAULT_SHEET_NAMES.forEach(function (name) {
+    const blank = ss.getSheetByName(name);
+    if (blank && blank.getLastRow() === 0) ss.deleteSheet(blank);
+  });
+
+  ensureRows_(ui, SAMPLE_HEADER_ROW + 1);
+  const columns = ui.getMaxColumns();
+  if (columns < UI_COLUMN_WIDTHS.length) {
+    ui.insertColumnsAfter(columns, UI_COLUMN_WIDTHS.length - columns);
+  }
   const put = function (row, column, values) {
     ui.getRange(row, column, values.length, values[0].length).setValues(
       values.map(function (line) {
@@ -57,20 +87,13 @@ function setupRai() {
   ui.getRange('F2:J2').merge().setNumberFormat('@');
   ui.getRange('F2:J2').setBorder(true, true, true, true, false, false);
   put(INPUT_ROW, COLUMN_CONTENT - 1, [['›']]);
-  [40, 110, 60, 80, 20, 240, 80, 480, 160, 70, 40, 20, 220, 240, 180, 180].forEach(
-    function (width, i) {
-      ui.setColumnWidth(i + 1, width);
-    }
-  );
+  UI_COLUMN_WIDTHS.forEach(function (width, i) {
+    ui.setColumnWidth(i + 1, width);
+  });
   ui.hideColumns(COLUMN_ROW_ID);
   ui.setFrozenRows(HEADER_ROW);
   ui.getRange('F:H').setWrap(true);
   ui.getRange('A:P').setVerticalAlignment('top');
-
-  withStore(function (store) {
-    renderAll_(store);
-  });
-  ensureToken_();
 }
 
 /** Generate the agent token once. It is never logged: read it in the editor at
