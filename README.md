@@ -21,7 +21,7 @@ Sheets API. Trạng thái cục bộ: SQLite.
 ## Tính năng
 
 - 📱 Điều khiển Claude Code + Codex từ Google Sheet: gõ lệnh vào ô, không sidebar
-- 📡 Command queue qua Web App: idempotent, claim atomic (LockService), TTL expiry
+- 📡 Command queue qua Web App: idempotent, không chạy lệnh quá hạn (`command_ttl_seconds`)
 - 🔒 Security: project whitelist ở máy A (nguồn duy nhất), directory-aware path check, approval workflow với timeout + audit, escape công thức
 - 💾 SQLite là truth — mất mạng không mất lịch sử; output buffer + retry + backoff
 - ♻️ Recovery: boot reconciliation, resume session qua provider_session_id, worker health
@@ -42,7 +42,7 @@ Sheets API. Trạng thái cục bộ: SQLite.
 │   └── tests/               # node --test cho logic thuần
 ├── scripts/                 # install / run / stop / health-check / upgrade
 ├── docs/                    # appsscript-deploy, installation, user-guide, troubleshooting
-└── tests/                   # pytest (155 tests)
+└── tests/                   # pytest (chạy bằng .venv)
 ```
 
 ## Bắt đầu nhanh
@@ -54,7 +54,7 @@ Sheets API. Trạng thái cục bộ: SQLite.
 ## Phát triển
 
 ```powershell
-.venv\Scripts\python.exe -m pytest tests      # 155 tests
+.venv\Scripts\python.exe -m pytest tests
 .venv\Scripts\python.exe -m mypy src          # strict
 .venv\Scripts\python.exe -m ruff check src tests
 node --test appsscript/tests/logic.test.mjs appsscript/tests/webapp.test.mjs

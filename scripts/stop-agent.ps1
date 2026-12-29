@@ -9,15 +9,13 @@ $stopFlag = Join-Path $flagDir "stop.flag"
 
 "stopped $(Get-Date -Format o)" | Set-Content $stopFlag
 
-# Stop scheduled task (does not delete it — install.ps1 can re-enable).
+# Stop scheduled task (does not delete it - install.ps1 can re-enable).
 Stop-ScheduledTask -TaskName "RAI-Agent"
 
-# Kill any lingering agent processes (python running agent_main).
+# Kill the agent with its own claude/codex children. Never by name: that would
+# also kill a Codex the user is running elsewhere.
 Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe'" |
     Where-Object { $_.CommandLine -match "remote_ai_cli" } |
-    ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
-
-# Codex app-server children die with the agent, but clean strays anyway.
-Get-Process codex -ErrorAction SilentlyContinue | Stop-Process -Force
+    ForEach-Object { taskkill /PID $_.ProcessId /T /F 2>$null | Out-Null }
 
 Write-Host "Agent stopped. Start again with: Start-ScheduledTask -TaskName RAI-Agent"

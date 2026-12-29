@@ -1,4 +1,4 @@
-﻿# Remote AI Controller 窶・Machine A installation (M13)
+# Remote AI Controller -Machine A installation (M13)
 # Run once per deployment from an elevated-or-not PowerShell:
 #   powershell -ExecutionPolicy Bypass -File scripts\install.ps1
 # Idempotent: safe to re-run (upgrade path).
@@ -29,31 +29,29 @@ if ($LASTEXITCODE -ne 0) { Write-Error "pip install failed"; exit 1 }
 # 3. .env -------------------------------------------------------------------
 if (-not (Test-Path ".env")) {
     Copy-Item ".env.example" ".env"
-    Write-Warning ".env created from .env.example 窶・fill RAI_WEBAPP_URL + RAI_AGENT_TOKEN before starting!"
+    Write-Warning ".env created from .env.example -fill RAI_WEBAPP_URL + RAI_AGENT_TOKEN before starting!"
     Write-Warning "See docs/appsscript-deploy.md (deploy Web App, copy URL + token)."
 } else {
-    Write-Host ".env already present 窶・kept."
+    Write-Host ".env already present -kept."
 }
 
 # 4. Runtime dirs -------------------------------------------------------------
-foreach ($d in @("data", "logs", "backups", "credentials")) {
+foreach ($d in @("data", "logs", "backups")) {
     if (-not (Test-Path $d)) { New-Item -ItemType Directory $d | Out-Null }
 }
 
-# 5. Health check (no network needed 窶・just imports + config parse) -----------
+# 5. Health check (no network needed -just imports + config parse) -----------
 Write-Host "Running import/health check..."
 & .venv\Scripts\python.exe -c "import remote_ai_cli.agent_main; print('imports OK')"
 if ($LASTEXITCODE -ne 0) { Write-Error "Health check failed"; exit 1 }
 
 # 6. Task Scheduler registration ----------------------------------------------
 $taskName = "RAI-Agent"
-$pythonw = Join-Path $Root ".venv\Scripts\pythonw.exe"
-if (-not (Test-Path $pythonw)) { $pythonw = Join-Path $Root ".venv\Scripts\python.exe" }
 $runner = Join-Path $Root "scripts\run-agent.ps1"
 
 $existing = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
 if ($existing) {
-    Write-Host "Scheduled task '$taskName' exists 窶・updating action."
+    Write-Host "Scheduled task '$taskName' exists -updating action."
     $action = New-ScheduledTaskAction -Execute "powershell.exe" `
         -Argument "-ExecutionPolicy Bypass -WindowStyle Hidden -File `"$runner`"" `
         -WorkingDirectory $Root

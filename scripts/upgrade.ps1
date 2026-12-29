@@ -25,7 +25,7 @@ if (Test-Path $db) {
 # 2. Pull (if git repo) + reinstall
 if (Test-Path (Join-Path $Root ".git")) {
     git pull --ff-only
-    if ($LASTEXITCODE -ne 0) { Write-Warning "git pull failed — continuing with current code" }
+    if ($LASTEXITCODE -ne 0) { Write-Warning "git pull failed - continuing with current code" }
 }
 & .venv\Scripts\python.exe -m pip install --quiet -e .
 if ($LASTEXITCODE -ne 0) { Write-Error "pip install failed"; exit 1 }

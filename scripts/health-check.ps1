@@ -61,7 +61,7 @@ if (Test-Path $db) {
 
 # 5. Stop flag left over?
 if (Test-Path (Join-Path $Root "data\stop.flag")) {
-    Write-Host "Note: data/stop.flag exists — agent will not auto-restart." -ForegroundColor Yellow
+    Write-Host "Note: data/stop.flag exists - agent will not auto-restart." -ForegroundColor Yellow
 }
 
 # 6. .env configured for the Web App transport (v3.0)?
@@ -70,10 +70,8 @@ if (Test-Path $envFile) {
     $envContent = Get-Content $envFile -Raw
     if ($envContent -match "RAI_WEBAPP_URL=\S+" -and $envContent -match "RAI_AGENT_TOKEN=\S+") {
         Write-Host ".env: RAI_WEBAPP_URL + RAI_AGENT_TOKEN present"
-    } elseif ($envContent -match "RAI_SPREADSHEET_ID=\S+") {
-        Write-Host ".env: legacy Sheets API mode (works, but migrate to Web App)" -ForegroundColor Yellow
     } else {
-        Write-Host ".env: missing RAI_WEBAPP_URL / RAI_AGENT_TOKEN — agent will not start" -ForegroundColor Red
+        Write-Host ".env: missing RAI_WEBAPP_URL / RAI_AGENT_TOKEN - agent will not start" -ForegroundColor Red
         $ok = $false
     }
 } else {
