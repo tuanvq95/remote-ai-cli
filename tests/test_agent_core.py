@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from remote_ai_cli.agent_core import AgentCore
+from remote_ai_cli.command_reader import Command
 from remote_ai_cli.config import (
     AgentConfig,
     AppConfig,
@@ -21,6 +22,7 @@ from remote_ai_cli.repositories import (
     CommandRepository,
     SessionRepository,
 )
+from remote_ai_cli.transport import SheetsAPIAdapter
 
 FUTURE = "2999-01-01T00:00:00+00:00"
 
@@ -57,7 +59,8 @@ class FakeReader:
         return self.commands
 
 
-from remote_ai_cli.command_reader import Command  # noqa: E402
+def make_transport(reader: FakeReader, sheets: FakeSheets) -> SheetsAPIAdapter:
+    return SheetsAPIAdapter(reader=reader, sheets=sheets)  # type: ignore[arg-type]
 
 
 def make_core(tmp_path: Path, reader: FakeReader) -> tuple[AgentCore, Database, FakeSheets]:
@@ -73,10 +76,8 @@ def make_core(tmp_path: Path, reader: FakeReader) -> tuple[AgentCore, Database, 
     db = Database(tmp_path / "agent.sqlite")
     core = AgentCore(
         cfg=cfg,
-        sheets=sheets,  # type: ignore[arg-type]
+        transport=make_transport(reader, sheets),
         db=db,
-        command_reader=reader,  # type: ignore[arg-type]
-        output=None,  # type: ignore[arg-type] — replaced by _sink below
     )
     emitted: list[tuple[str, str, str]] = []
     core._sink = lambda sid, stream, text: emitted.append((sid, stream, text))
@@ -166,6 +167,22 @@ def test_boot_recovery_marks_claimed_failed(tmp_path) -> None:
     assert "restarted" in row["error"]
 
 
+def test_boot_recovery_fails_parked_waiting_commands(tmp_path) -> None:
+    """A command parked on an approval must not resurrect after a crash (S1-4)."""
+    reader = FakeReader([])
+    core, db, _ = make_core(tmp_path, reader)
+    db.execute(
+        """INSERT INTO commands (command_id, created_at, host_id, session_id, action,
+                                 payload, status, waiting_approval)
+           VALUES ('parked-c', ?, 'h1', '', 'SEND_PROMPT', '{}', 'WAITING_APPROVAL', 'apr-x')""",
+        (FUTURE,),
+    )
+    core._reconcile_boot()
+    row = db.one("SELECT status, error FROM commands WHERE command_id = 'parked-c'")
+    assert row["status"] == STATUS_FAILED
+    assert "restarted" in row["error"]
+
+
 def test_sheets_api_failure_does_not_kill_loop(tmp_path) -> None:
     class ExplodingReader(FakeReader):
         def fetch_pending(self):
@@ -174,3 +191,30 @@ def test_sheets_api_failure_does_not_kill_loop(tmp_path) -> None:
     reader = ExplodingReader([])
     core, _db, _sheets = make_core(tmp_path, reader)
     assert core.poll_once() == 0  # no exception escapes
+
+
+def test_transport_mirror_failures_do_not_kill_core(tmp_path, sheet_cmd) -> None:
+    """All mirrors are best-effort: exploding sheets must not fail commands."""
+
+    class ExplodingSheets(FakeSheets):
+        def read_sheet(self, sheet):
+            raise ConnectionError("network down")
+
+        def append_rows(self, sheet, rows, **kw):
+            raise ConnectionError("network down")
+
+        def batch_update(self, data, **kw):
+            raise ConnectionError("network down")
+
+    reader = FakeReader([sheet_cmd])
+    db = Database(tmp_path / "agent.sqlite")
+    cfg = AppConfig(
+        host=HostConfig(id="h1", name="test"),
+        polling=PollingConfig(),
+        logging=LoggingConfig(),
+        agent=AgentConfig(command_ttl_seconds=300),
+        spreadsheet_id="x",
+        credentials_path="x",
+    )
+    core = AgentCore(cfg=cfg, transport=make_transport(reader, ExplodingSheets()), db=db)
+    assert core.poll_once() == 1  # command still completes; mirrors are best-effort

@@ -84,12 +84,14 @@ def make_core(
     )
     db = Database(tmp_path / "agent.sqlite")
     sheets = FakeSheets()
+    from remote_ai_cli.transport import SheetsAPIAdapter
+
     core = AgentCore(
         cfg=cfg,
-        sheets=sheets,  # type: ignore[arg-type]
+        transport=SheetsAPIAdapter(  # type: ignore[arg-type]
+            reader=FakeReader(commands), sheets=sheets
+        ),
         db=db,
-        command_reader=FakeReader(commands),  # type: ignore[arg-type]
-        output=None,  # type: ignore[arg-type]
     )
     emitted: list[tuple[str, str, str]] = []
     core._sink = lambda sid, stream, text: emitted.append((sid, stream, text))
@@ -152,7 +154,7 @@ def test_create_session_command(tmp_path) -> None:
     assert any(call[0] == "start" for call in prov.calls)
     # session id echoed back through the event stream
     events = db.query("SELECT chunk FROM events")
-    assert any("session created" in e["chunk"] for e in events)
+    assert any("Đã tạo session" in e["chunk"] for e in events)
 
 
 def test_send_prompt_command_routes_to_session(tmp_path) -> None:
@@ -164,9 +166,9 @@ def test_send_prompt_command_routes_to_session(tmp_path) -> None:
     sid = db.one("SELECT session_id FROM sessions")["session_id"]
 
     # Same core, second poll with a new prompt command bound to that session.
-    core.commands = FakeReader(  # type: ignore[assignment]
-        [cmd("SEND_PROMPT", {"prompt": "hello"}, session_id=sid, command_id="cmd-2")]
-    )
+    core.transport.reader.commands = [  # type: ignore[attr-defined,union-attr]
+        cmd("SEND_PROMPT", {"prompt": "hello"}, session_id=sid, command_id="cmd-2")
+    ]
     assert core.poll_once() == 1
     assert ("prompt", "hello") in prov.calls
 
@@ -202,12 +204,14 @@ def test_ping_with_no_manager_fails(tmp_path) -> None:
         credentials_path="x",
     )
     db = Database(tmp_path / "a.sqlite")
+    from remote_ai_cli.transport import SheetsAPIAdapter
+
     core = AgentCore(
         cfg=cfg,
-        sheets=FakeSheets(),  # type: ignore[arg-type]
+        transport=SheetsAPIAdapter(  # type: ignore[arg-type]
+            reader=FakeReader([]), sheets=FakeSheets()
+        ),
         db=db,
-        command_reader=FakeReader([]),  # type: ignore[arg-type]
-        output=None,  # type: ignore[arg-type]
     )
     assert core.manager is None
     from remote_ai_cli.repositories import CommandRepository
