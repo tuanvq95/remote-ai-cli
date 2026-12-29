@@ -64,5 +64,43 @@ if (Test-Path (Join-Path $Root "data\stop.flag")) {
     Write-Host "Note: data/stop.flag exists — agent will not auto-restart." -ForegroundColor Yellow
 }
 
+# 6. .env configured for the Web App transport (v3.0)?
+$envFile = Join-Path $Root ".env"
+if (Test-Path $envFile) {
+    $envContent = Get-Content $envFile -Raw
+    if ($envContent -match "RAI_WEBAPP_URL=\S+" -and $envContent -match "RAI_AGENT_TOKEN=\S+") {
+        Write-Host ".env: RAI_WEBAPP_URL + RAI_AGENT_TOKEN present"
+    } elseif ($envContent -match "RAI_SPREADSHEET_ID=\S+") {
+        Write-Host ".env: legacy Sheets API mode (works, but migrate to Web App)" -ForegroundColor Yellow
+    } else {
+        Write-Host ".env: missing RAI_WEBAPP_URL / RAI_AGENT_TOKEN — agent will not start" -ForegroundColor Red
+        $ok = $false
+    }
+} else {
+    Write-Host ".env: missing (copy .env.example and fill in)" -ForegroundColor Red
+    $ok = $false
+}
+
+# 7. Web App reachable? (only when URL is configured; 10s timeout)
+if (Test-Path $envFile) {
+    $urlMatch = [regex]::Match((Get-Content $envFile -Raw), "RAI_WEBAPP_URL=(\S+)")
+    if ($urlMatch.Success) {
+        $url = $urlMatch.Groups[1].Value.Trim('"').Trim("'")
+        try {
+            $resp = Invoke-WebRequest -Uri $url -Method Post -Body '{}' `
+                -ContentType "application/json" -TimeoutSec 10 -UseBasicParsing
+            # Any JSON reply (even an auth error) proves the Web App is live.
+            if ($resp.Content -match "success") {
+                Write-Host "Web App: reachable"
+            } else {
+                Write-Host "Web App: replied but unexpected body" -ForegroundColor Yellow
+            }
+        } catch {
+            Write-Host "Web App: UNREACHABLE ($($_.Exception.Message))" -ForegroundColor Red
+            $ok = $false
+        }
+    }
+}
+
 if ($ok) { Write-Host "`nHEALTHY" -ForegroundColor Green; exit 0 }
 else { Write-Host "`nPROBLEMS FOUND" -ForegroundColor Red; exit 1 }
