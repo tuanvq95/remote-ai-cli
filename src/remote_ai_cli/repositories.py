@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
@@ -15,23 +14,10 @@ STATUS_PENDING = "PENDING"
 STATUS_CLAIMED = "CLAIMED"
 STATUS_DONE = "DONE"
 STATUS_FAILED = "FAILED"
-STATUS_EXPIRED = "EXPIRED"
 
 
 def _now() -> str:
     return datetime.now(UTC).isoformat()
-
-
-@dataclass
-class LocalCommand:
-    command_id: str
-    created_at: str
-    host_id: str
-    session_id: str
-    action: str
-    payload: dict[str, Any]
-    status: str
-    sheet_row: int | None = None  # row in COMMANDS sheet, for status mirroring
 
 
 class CommandRepository:
@@ -68,22 +54,6 @@ class CommandRepository:
         )
         return cur.rowcount > 0
 
-    def fetch_pending(self, host_id: str, ttl_seconds: int) -> list[LocalCommand]:
-        """Pending, unexpired commands for this host. Marks older ones EXPIRED."""
-        cutoff = datetime.fromtimestamp(time.time() - ttl_seconds, tz=UTC).isoformat()
-        self.db.execute(
-            """UPDATE commands SET status = ?
-               WHERE host_id = ? AND status = ? AND created_at < ?""",
-            (STATUS_EXPIRED, host_id, STATUS_PENDING, cutoff),
-        )
-        rows = self.db.query(
-            """SELECT * FROM commands
-               WHERE host_id = ? AND status = ? AND created_at >= ?
-               ORDER BY created_at""",
-            (host_id, STATUS_PENDING, cutoff),
-        )
-        return [self._row_to_cmd(r) for r in rows]
-
     def claim(self, command_id: str, host_id: str) -> bool:
         """Conditional update: only PENDING -> CLAIMED wins (double-exec guard)."""
         cur = self.db.execute(
@@ -98,19 +68,6 @@ class CommandRepository:
             """UPDATE commands SET status = ?, finished_at = ?, error = ?
                WHERE command_id = ?""",
             (status, _now(), error[:4000], command_id),
-        )
-
-    @staticmethod
-    def _row_to_cmd(row: sqlite3.Row) -> LocalCommand:
-        return LocalCommand(
-            command_id=row["command_id"],
-            created_at=row["created_at"],
-            host_id=row["host_id"],
-            session_id=row["session_id"],
-            action=row["action"],
-            payload=json.loads(row["payload"]),
-            status=row["status"],
-            sheet_row=row["sheet_row"],
         )
 
 

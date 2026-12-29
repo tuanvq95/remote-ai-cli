@@ -4,12 +4,12 @@ Built on spike findings (spikes/s6-codex-app-server/SPIKE_REPORT.md):
 - One `codex app-server` process serves ALL sessions (multi-thread server);
   each provider session maps to one threadId.
 - Wire format: newline-delimited JSON-RPC 2.0 (id + method + params).
-- Handshake: initialize request + `notifications/initialized` notification.
+- Handshake: initialize request + `initialized` notification.
 - thread/start creates a thread; turn/start runs a prompt; turn/interrupt
   aborts the running turn; thread/status/changed drives ProviderStatus.
 - Mid-turn approvals (approvalPolicy="on-request") arrive as server->client
   requests (item/commandExecution/requestApproval etc.) and must be answered
-  with a JSON-RPC result {"decision": ...} — wired to M11 via
+  with a JSON-RPC result (shape depends on the method) — wired to M11 via
   ProviderEvent(kind="approval_request") + resolve_approval().
 - provider_session_id = threadId, enabling thread/resume recovery (M12).
 
@@ -26,6 +26,9 @@ import shutil
 import subprocess
 import threading
 import time
+from collections import deque
+from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -35,6 +38,7 @@ from remote_ai_cli.providers.base import (
     ProviderSession,
     ProviderStatus,
 )
+from remote_ai_cli.providers.process import StderrTail, stop_process
 
 logger = logging.getLogger(__name__)
 
@@ -44,8 +48,6 @@ DEFAULT_STARTUP_TIMEOUT = 20.0
 APPROVAL_METHODS = {
     "item/commandExecution/requestApproval": "command",
     "item/fileChange/requestApproval": "file_change",
-    "applyPatchApproval": "file_change",
-    "execCommandApproval": "command",
     "item/permissions/requestApproval": "permissions",
 }
 
@@ -70,12 +72,17 @@ class _PendingRequest:
     response: threading.Event = field(default_factory=threading.Event)
     result: dict[str, Any] | None = None
     error: str = ""
+    # Set for requests nobody waits on: called with the error message.
+    on_error: Callable[[str], None] | None = None
 
 
 @dataclass
 class _SessionEntry:
     handle: ProviderSession
     callback: EventCallback | None = None
+    # One turn at a time; later prompts wait here for turn/completed.
+    prompts: deque[str] = field(default_factory=deque)
+    turn_active: bool = False
 
 
 class CodexProvider:
@@ -90,14 +97,12 @@ class CodexProvider:
         sandbox: str = "workspace-write",
         model: str = "",
         startup_timeout: float = DEFAULT_STARTUP_TIMEOUT,
-        approval_timeout: float = 300.0,
     ) -> None:
         self._exe = codex_exe or find_codex_exe()
         self._approval_policy = approval_policy
         self._sandbox = sandbox
         self._model = model
         self._startup_timeout = startup_timeout
-        self._approval_timeout = approval_timeout
         self._server: _CodexServer | None = None
         self._lock = threading.Lock()
         # session_id -> threadId (provider session id)
@@ -151,15 +156,8 @@ class CodexProvider:
 
     def send_prompt(self, session: ProviderSession, prompt: str) -> None:
         server = self._require_server()
-        thread_id = self._thread_id(session)
-        if not thread_id:
-            raise RuntimeError(f"No codex thread for session {session.session_id}")
-        params: dict[str, Any] = {
-            "threadId": thread_id,
-            "input": [{"type": "text", "text": prompt}],
-        }
         # Fire-and-forget from the caller's view; events arrive via callbacks.
-        server.request_async("turn/start", params)
+        server.submit_prompt(session.session_id, prompt)
 
     def interrupt(self, session: ProviderSession) -> None:
         server = self._require_server()
@@ -185,8 +183,7 @@ class CodexProvider:
     def resolve_approval(self, session: ProviderSession, approval_id: str, approve: bool) -> None:
         """Answer a pending provider approval request (M11 integration)."""
         server = self._require_server()
-        decision = "accept" if approve else "decline"
-        server.respond(approval_id, {"decision": decision})
+        server.answer_approval(approval_id, approve)
 
     # --- internals ---------------------------------------------------------------
 
@@ -218,9 +215,10 @@ class _CodexServer:
         # threadId -> current turnId (for interrupt)
         self._turns: dict[str, str] = {}
         self._turns_lock = threading.Lock()
-        # str(id) -> original JSON-RPC id of a pending server request: the
-        # reply must echo the id with its original type.
-        self._server_ids: dict[str, str | int] = {}
+        # str(id) -> pending approval request, kept whole: the reply echoes the
+        # id with its original type and its shape depends on the method.
+        self._approvals: dict[str, dict[str, Any]] = {}
+        self._stderr: StderrTail | None = None
         self.ready = threading.Event()
         self.exit_reason = ""
 
@@ -237,6 +235,24 @@ class _CodexServer:
             stderr=subprocess.PIPE,
             shell=use_shell,
         )
+        assert self._proc.stderr is not None
+        self._stderr = StderrTail(self._proc.stderr)
+        # readline() below cannot time out by itself: stopping the process
+        # closes the pipe and unblocks it.
+        watchdog = threading.Timer(self._startup_timeout, self.stop)
+        watchdog.daemon = True
+        watchdog.start()
+        try:
+            self._handshake()
+        except Exception:
+            self.stop()
+            raise
+        finally:
+            watchdog.cancel()
+        threading.Thread(target=self._run, daemon=True).start()
+        self._send({"method": "initialized"})
+
+    def _handshake(self) -> None:
         init_id = self._new_id()
         pending = _PendingRequest(method="initialize")
         with self._pending_lock:
@@ -262,8 +278,6 @@ class _CodexServer:
                     + (f": {self.exit_reason}" if self.exit_reason else "")
                 )
             self._handle_line(line)
-        threading.Thread(target=self._run, daemon=True).start()
-        self._send({"method": "notifications/initialized", "params": {}})
 
     def _read_line_blocking(self, deadline: float) -> bytes | None:
         """Read one line from stdout, honoring the deadline. Inline (main thread)."""
@@ -294,13 +308,8 @@ class _CodexServer:
         return self._proc is not None and self._proc.poll() is None
 
     def stop(self) -> None:
-        if self._proc is not None and self._proc.poll() is None:
-            try:
-                self._proc.terminate()
-                self._proc.wait(timeout=5)
-            except Exception:
-                if self._proc is not None and self._proc.poll() is None:
-                    self._proc.kill()
+        if self._proc is not None:
+            stop_process(self._proc)
 
     # --- JSON-RPC plumbing ----------------------------------------------------
 
@@ -331,16 +340,74 @@ class _CodexServer:
             raise RuntimeError(f"codex {method} failed: {pending.error}")
         return pending.result or {}
 
-    def request_async(self, method: str, params: dict[str, Any]) -> None:
+    def request_async(
+        self,
+        method: str,
+        params: dict[str, Any],
+        on_error: Callable[[str], None] | None = None,
+    ) -> None:
         """Send a request without waiting (turn/start, turn/interrupt)."""
-        self._send({"id": self._new_id(), "method": method, "params": params})
+        req_id = self._new_id()
+        with self._pending_lock:
+            self._pending[req_id] = _PendingRequest(method=method, on_error=on_error)
+        self._send({"id": req_id, "method": method, "params": params})
 
-    def respond(self, jsonrpc_id: str, result: dict[str, Any]) -> None:
+    def answer_approval(self, approval_id: str, approve: bool) -> None:
         """Answer a server->client approval request."""
+        request = self._approvals.pop(approval_id, None)
+        if request is None:
+            raise RuntimeError("Yêu cầu duyệt không còn hiệu lực")
+        if APPROVAL_METHODS[request["method"]] == "permissions":
+            # Grants exactly what was asked, for this turn only.
+            asked = (request.get("params") or {}).get("permissions") or {}
+            result: dict[str, Any] = {"permissions": asked if approve else {}, "scope": "turn"}
+        else:
+            result = {"decision": "accept" if approve else "decline"}
+        self._send({"id": request["id"], "result": result})
+
+    # --- prompts ----------------------------------------------------------------
+
+    def submit_prompt(self, session_id: str, prompt: str) -> None:
+        with self._sessions_lock:
+            entry = self._sessions.get(session_id)
+            if entry is None:
+                raise RuntimeError("codex app-server restarted — use /resume")
+            entry.prompts.append(prompt)
+            if entry.turn_active:
+                return
+            entry.turn_active = True
         try:
-            self._send({"id": self._server_ids.pop(jsonrpc_id, jsonrpc_id), "result": result})
-        except Exception as exc:
-            logger.warning("codex approval response failed: %s", exc)
+            self._start_next_turn(entry)
+        except Exception:
+            with self._sessions_lock:
+                entry.prompts.clear()
+                entry.turn_active = False
+            raise
+
+    def _start_next_turn(self, entry: _SessionEntry) -> None:
+        with self._sessions_lock:
+            if not entry.prompts:
+                entry.turn_active = False
+                return
+            prompt = entry.prompts.popleft()
+        entry.handle.status = ProviderStatus.RUNNING
+        self.request_async(
+            "turn/start",
+            {
+                "threadId": entry.handle.provider_session_id,
+                "input": [{"type": "text", "text": prompt}],
+            },
+            on_error=lambda message: self._turn_rejected(entry, message),
+        )
+
+    def _turn_rejected(self, entry: _SessionEntry, message: str) -> None:
+        """turn/start failed: no turn/completed will ever come for it."""
+        entry.handle.status = ProviderStatus.ERROR
+        entry.handle.last_error = message
+        self._invoke(
+            entry, ProviderEvent(kind="result", text=message, is_result=True, is_error=True)
+        )
+        self._start_next_turn(entry)
 
     # --- session registry ------------------------------------------------------
 
@@ -399,13 +466,31 @@ class _CodexServer:
             logger.warning("codex reader error: %s", exc)
         finally:
             self.ready.clear()
-            code = self._proc.poll() if self._proc else None
-            self.exit_reason = self.exit_reason or f"codex app-server exited (code={code})"
+            code: int | None = None
+            with suppress(subprocess.TimeoutExpired):
+                code = self._proc.wait(timeout=5)
+            err = self._stderr.text() if self._stderr is not None else ""
+            self.exit_reason = self.exit_reason or (
+                f"codex app-server exited (code={code})" + (f": {err}" if err else "")
+            )
             with self._pending_lock:
                 for pending in self._pending.values():
                     pending.error = self.exit_reason
                     pending.response.set()
                 self._pending.clear()
+            self._fail_sessions()
+
+    def _fail_sessions(self) -> None:
+        """The process is gone: tell every session, or its prompts hang."""
+        with self._sessions_lock:
+            entries = list(self._sessions.values())
+            for entry in entries:
+                entry.prompts.clear()
+                entry.turn_active = False
+        for entry in entries:
+            entry.handle.status = ProviderStatus.ERROR
+            entry.handle.last_error = self.exit_reason
+            self._invoke(entry, ProviderEvent(kind="system", text=f"[provider] {self.exit_reason}"))
 
     def _dispatch(self, msg: dict[str, Any]) -> None:
         if "id" in msg and ("result" in msg or "error" in msg):
@@ -431,6 +516,8 @@ class _CodexServer:
             if pending.method == "initialize":
                 self.ready.set()
         pending.response.set()
+        if pending.error and pending.on_error is not None:
+            pending.on_error(pending.error)
 
     def _handle_server_request(self, msg: dict[str, Any]) -> None:
         """Server asks us something (approvals). Wire to M11 via callback."""
@@ -442,10 +529,10 @@ class _CodexServer:
             self._send({"id": req_id, "result": {}})
             return
         session_id = str(params.get("threadId") or "")
-        self._server_ids[str(req_id)] = req_id
+        self._approvals[str(req_id)] = msg
         entry = self._entry_for_thread(session_id)
         if entry is None:
-            self.respond(str(req_id), {"decision": "decline"})
+            self.answer_approval(str(req_id), False)
             return
         handle = entry.handle
         handle.status = ProviderStatus.PENDING_APPROVAL
@@ -528,11 +615,13 @@ class _CodexServer:
                     provider_session_id=handle.provider_session_id,
                 ),
             )
+            self._start_next_turn(entry)
         elif method == "error":
             err = params.get("error") or {}
             message = str(err.get("message") or "unknown error")
-            if not params.get("willRetry"):
-                handle.status = ProviderStatus.ERROR
+            # A fatal error is followed by turn/completed (failed), which ends
+            # the turn; ending it here too would fail the next queued prompt.
+            handle.last_error = message
             self._invoke(entry, ProviderEvent(kind="log", text=f"[codex error] {message}"))
 
     def _handle_item_completed(self, entry: _SessionEntry, item: dict[str, Any]) -> None:

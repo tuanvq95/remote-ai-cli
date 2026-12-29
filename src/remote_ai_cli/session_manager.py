@@ -154,6 +154,9 @@ class SessionManager:
         )
         try:
             handle = self.providers[provider].start(session_id, cwd)
+            if handle.status == ProviderStatus.ERROR:
+                self.providers[provider].close(handle)
+                raise RuntimeError(handle.last_error or "provider start failed")
         except Exception as exc:
             # Nothing was started: leave no half-created session behind.
             self.db.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
@@ -167,8 +170,6 @@ class SessionManager:
                 "UPDATE sessions SET provider_session_id = ? WHERE session_id = ?",
                 (handle.provider_session_id, session_id),
             )
-        if handle.status == ProviderStatus.ERROR:
-            self._log(session_id, "system", f"[agent] provider start failed: {handle.last_error}")
         self._sync_status(session_id, handle.status)
         self._log(session_id, "system", f"[agent] session {session_id} created ({provider})")
         return session_id
@@ -187,6 +188,7 @@ class SessionManager:
                 queue = self._turns.get(session_id)
                 if queue and ref in queue:
                     queue.remove(ref)
+            self._sync_status(session_id, handle.status)  # not RUNNING after all
             raise
 
     def interrupt(self, session_id: str) -> None:
@@ -281,9 +283,6 @@ class SessionManager:
         if row is None:
             raise SessionError(f"Unknown session {session_id}")
         return dict(row)
-
-    def list_sessions(self) -> list[dict[str, Any]]:
-        return [dict(r) for r in self.sessions.list_active(self.cfg.host.id)]
 
     def close_all(self) -> None:
         """Agent shutdown path: close every provider process."""
@@ -394,6 +393,10 @@ class SessionManager:
                 )
             if event.is_result:
                 self._end_turn(session_id, (event.text or "lỗi") if event.is_error else "")
+                if self.current_ref(session_id):
+                    # The next queued prompt starts now. Reporting IDLE/ERROR
+                    # would make the sheet fail it.
+                    self._sync_status(session_id, ProviderStatus.RUNNING)
             elif handle.status == ProviderStatus.ERROR:
                 self._fail_turns(session_id, handle.last_error or "provider error")
 
