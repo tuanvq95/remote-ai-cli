@@ -13,6 +13,9 @@ Một sheet `Điều khiển`, 3 vùng:
 | Giữa (`F:J`) | Dòng thông tin session, **ô nhập `F2`**, lịch sử của session đang mở (mới nhất ở trên, tối đa 50 lệnh) |
 | Phải (`M:P`) | Bảng tra lệnh hệ thống và lệnh mẫu của bạn |
 
+Lỡ sửa hỏng bố cục: khởi động lại agent ở máy A, bố cục được dựng lại (lịch sử
+và lệnh mẫu giữ nguyên).
+
 Cột "Ghi chú" là của bạn: Agent không ghi đè. Trả lời dài được chia nhiều dòng.
 
 ## 2. Workflow

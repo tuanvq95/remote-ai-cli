@@ -132,6 +132,10 @@ def main() -> None:
         )
         raise SystemExit(1)
 
+    # Web App transport only: the legacy Sheets API path has no layout setup.
+    if setup_layout := getattr(transport, "setup_layout", None):
+        setup_layout()
+
     try:
         core.run()
     finally:

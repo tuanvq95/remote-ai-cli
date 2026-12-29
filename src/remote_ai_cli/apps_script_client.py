@@ -101,6 +101,10 @@ class AppsScriptClient:
         )
         return result.get("command")
 
+    def setup_layout(self) -> None:
+        """Create or repair the spreadsheet layout (safe to repeat)."""
+        self._post({"token": self._token, "action": "setup", "host_id": self._host_id})
+
     def health_check(self) -> bool:
         """True when the Web App answers a sync with a valid envelope."""
         try:
