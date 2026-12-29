@@ -12,6 +12,7 @@ Key invariants (from main.md acceptance criteria):
 from __future__ import annotations
 
 import sqlite3
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -49,6 +50,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     status              TEXT NOT NULL DEFAULT 'CREATING',
     title               TEXT NOT NULL DEFAULT '',
     provider_session_id TEXT,
+    mode                TEXT NOT NULL DEFAULT '',  -- permission mode set by /mode
     created_at          TEXT NOT NULL,
     updated_at          TEXT NOT NULL
 );
@@ -66,7 +68,8 @@ CREATE TABLE IF NOT EXISTS commands (
     claimed_at  TEXT,
     finished_at TEXT,
     error       TEXT NOT NULL DEFAULT '',
-    sheet_row   INTEGER                    -- row in COMMANDS sheet (status mirroring)
+    sheet_row   INTEGER,                   -- row in COMMANDS sheet (status mirroring)
+    waiting_approval TEXT                   -- approval this WAITING_APPROVAL command parks on
 );
 CREATE INDEX IF NOT EXISTS idx_commands_poll
     ON commands(host_id, status, created_at);
@@ -79,7 +82,8 @@ CREATE TABLE IF NOT EXISTS events (
     stream     TEXT NOT NULL,
     chunk      TEXT NOT NULL,
     ts         TEXT NOT NULL,
-    synced     INTEGER NOT NULL DEFAULT 0
+    synced     INTEGER NOT NULL DEFAULT 0,
+    command_id TEXT NOT NULL DEFAULT ''    -- command whose reply this is
 );
 CREATE INDEX IF NOT EXISTS idx_events_unsynced ON events(synced, seq);
 
@@ -93,7 +97,10 @@ CREATE TABLE IF NOT EXISTS approvals (
     detail      TEXT NOT NULL DEFAULT '',
     status      TEXT NOT NULL DEFAULT 'PENDING',
     decided_by  TEXT,
-    decided_at  TEXT
+    decided_at  TEXT,
+    -- Links a command-level approval to a live provider (mid-turn) request,
+    -- so one decision answers both (S4 / B5).
+    provider_approval_id TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS sync_checkpoints (
@@ -105,21 +112,39 @@ CREATE TABLE IF NOT EXISTS sync_checkpoints (
 
 
 class Database:
-    """Thin SQLite wrapper with migrations and transaction support."""
+    """Thin SQLite wrapper with migrations, transactions and thread safety.
+
+    B10: provider reader threads emit events while the main loop reads and
+    writes; without a lock concurrent transactions interleave and corrupt
+    state. Every operation goes through `self._lock`.
+    """
 
     def __init__(self, path: Path) -> None:
         self.path = path
         path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(str(path), check_same_thread=False)
+        self._conn = sqlite3.connect(str(path), check_same_thread=False, timeout=30.0)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA foreign_keys=ON")
         self._conn.execute("PRAGMA synchronous=NORMAL")
+        self._lock = threading.RLock()
         self.migrate()
 
     def migrate(self) -> None:
         with self.transaction() as cur:
             cur.executescript(_SCHEMA)
+            # Column additions for databases created before the column existed.
+            existing = {row["name"] for row in cur.execute("PRAGMA table_info(commands)")}
+            if "waiting_approval" not in existing:
+                cur.execute("ALTER TABLE commands ADD COLUMN waiting_approval TEXT")
+            approvals_cols = {row["name"] for row in cur.execute("PRAGMA table_info(approvals)")}
+            if "provider_approval_id" not in approvals_cols:
+                cur.execute(
+                    "ALTER TABLE approvals ADD COLUMN provider_approval_id TEXT NOT NULL DEFAULT ''"
+                )
+            for table, column in (("events", "command_id"), ("sessions", "mode")):
+                if column not in {r["name"] for r in cur.execute(f"PRAGMA table_info({table})")}:
+                    cur.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
             cur.execute(
                 "INSERT OR IGNORE INTO schema_meta (key, value) VALUES ('version', ?)",
                 (str(SCHEMA_VERSION),),
@@ -127,15 +152,16 @@ class Database:
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Cursor]:
-        cur = self._conn.cursor()
-        try:
-            yield cur
-            self._conn.commit()
-        except Exception:
-            self._conn.rollback()
-            raise
-        finally:
-            cur.close()
+        with self._lock:
+            cur = self._conn.cursor()
+            try:
+                yield cur
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+            finally:
+                cur.close()
 
     def execute(
         self, sql: str, params: tuple[object, ...] | dict[str, object] = ()
@@ -146,11 +172,12 @@ class Database:
     def query(
         self, sql: str, params: tuple[object, ...] | dict[str, object] = ()
     ) -> list[sqlite3.Row]:
-        cur = self._conn.execute(sql, params)
-        try:
-            return cur.fetchall()
-        finally:
-            cur.close()
+        with self._lock:
+            cur = self._conn.execute(sql, params)
+            try:
+                return cur.fetchall()
+            finally:
+                cur.close()
 
     def one(
         self, sql: str, params: tuple[object, ...] | dict[str, object] = ()
@@ -166,6 +193,7 @@ class Database:
         dest.parent.mkdir(parents=True, exist_ok=True)
         using = sqlite3.connect(str(dest))
         try:
-            self._conn.backup(using)
+            with self._lock:
+                self._conn.backup(using)
         finally:
             using.close()
