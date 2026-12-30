@@ -8,15 +8,10 @@
  * - Every cell is escaped on write (formula-injection guard).
  */
 
-function getSpreadsheet() {
-  return SpreadsheetApp.getActiveSpreadsheet();
-}
-
-function getDataSheet() {
-  const ss = getSpreadsheet();
-  let sheet = ss.getSheetByName(DATA_SHEET);
+function getDataSheet(spreadsheet) {
+  let sheet = spreadsheet.getSheetByName(DATA_SHEET);
   if (!sheet) {
-    sheet = ss.insertSheet(DATA_SHEET);
+    sheet = spreadsheet.insertSheet(DATA_SHEET);
     sheet.appendRow(MAIN_HEADERS.slice());
   }
   return sheet;
@@ -109,11 +104,11 @@ function saveStore_(sheet, store) {
 }
 
 /** Run fn(store) under the script lock and persist any change it made. */
-function withStore(fn) {
+function withStore(spreadsheet, fn) {
   const lock = LockService.getScriptLock();
   lock.waitLock(20000);
   try {
-    const sheet = getDataSheet();
+    const sheet = getDataSheet(spreadsheet);
     const store = loadStore_(sheet);
     const result = fn(store);
     if (store.dirty) saveStore_(sheet, store);

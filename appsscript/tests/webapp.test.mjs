@@ -71,3 +71,14 @@ test('doPost rejects unknown action', () => {
   });
   assert.match(res.getContent(), /unknown action/);
 });
+
+test('doPost reports missing spreadsheet configuration to an authenticated agent', () => {
+  const ctx = loadWebApp('tok');
+  const res = ctx.doPost({
+    postData: { contents: JSON.stringify({ token: 'tok', action: 'sync' }) },
+  });
+  assert.deepEqual(JSON.parse(res.getContent()), {
+    success: false,
+    error: 'spreadsheet not configured: run setupRai in the editor',
+  });
+});

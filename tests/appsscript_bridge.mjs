@@ -80,17 +80,26 @@ function makeSheet(name) {
 
 const sheets = {};
 const props = {};
+const spreadsheetId = 'fixture-spreadsheet';
 let uuid = 0;
 const spreadsheet = {
+  getId: () => spreadsheetId,
   getSheetByName: (n) => sheets[n] ?? null,
   insertSheet: (n) => (sheets[n] = makeSheet(n)),
   deleteSheet: (s) => delete sheets[s.getName()],
 };
+let activeSpreadsheet = spreadsheet;
 const ctx = vm.createContext({
   console: { error: (...a) => process.stderr.write(a.join(' ') + '\n') },
   Logger: { log: () => {} },
   Utilities: { getUuid: () => `0000-${++uuid}` },
-  SpreadsheetApp: { getActiveSpreadsheet: () => spreadsheet },
+  SpreadsheetApp: {
+    getActiveSpreadsheet: () => activeSpreadsheet,
+    openById: (id) => {
+      if (id !== spreadsheetId) throw new Error('unknown spreadsheet ID');
+      return spreadsheet;
+    },
+  },
   PropertiesService: {
     getScriptProperties: () => ({
       getProperty: (k) => props[k] ?? null,
@@ -107,11 +116,13 @@ for (const file of ['Config', 'DataStore', 'Commands', 'OnEdit', 'Views', 'WebAp
   vm.runInContext(readFileSync(join(src, `${file}.js`), 'utf8'), ctx, { filename: `${file}.js` });
 }
 ctx.setupRai();
+// Web App requests have no active spreadsheet. Sheet edits carry their source.
+activeSpreadsheet = null;
 const ui = () => sheets['Điều khiển'];
 const edit = (row, column, value) => {
   const range = ui().getRange(row, column);
   range.setValue("'" + value); // the input box is formatted as plain text
-  ctx.onEdit({ range, value });
+  ctx.onEdit({ range, value, source: spreadsheet });
 };
 
 const handlers = {

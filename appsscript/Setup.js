@@ -10,7 +10,7 @@ const SAMPLE_TITLE = 'LỆNH MẪU (sửa được)';
 const UI_COLUMN_WIDTHS = [40, 110, 60, 80, 20, 240, 80, 480, 160, 70, 40, 20, 220, 240, 180, 180];
 
 function setupRai() {
-  const ss = getSpreadsheet();
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
 
   // Views from the previous layout are replaced by the single sheet.
   ['SESSION', 'Lệnh', 'Duyệt'].forEach(function (name) {
@@ -18,14 +18,15 @@ function setupRai() {
     if (old) ss.deleteSheet(old);
   });
 
-  withStore(function (store) {
-    applyLayout_();
-    renderAll_(store);
+  withStore(ss, function (store) {
+    applyLayout_(ss);
+    renderAll_(ss, store);
   });
   DEFAULT_SHEET_NAMES.forEach(function (name) {
     const blank = ss.getSheetByName(name);
     if (blank && blank.getLastRow() === 0) ss.deleteSheet(blank);
   });
+  PropertiesService.getScriptProperties().setProperty(SPREADSHEET_ID_PROPERTY, ss.getId());
   ensureToken_();
 }
 
@@ -33,10 +34,8 @@ function setupRai() {
  * Create or repair the two sheets. Runs unattended at every agent start, so it
  * never deletes a sheet or a sample command. Caller holds the store lock.
  */
-function applyLayout_() {
-  const ss = getSpreadsheet();
-
-  const data = getDataSheet();
+function applyLayout_(ss) {
+  const data = getDataSheet(ss);
   data.getRange(1, 1, 1, MAIN_HEADERS.length).setValues([MAIN_HEADERS.slice()]);
 
   const ui = ss.getSheetByName(UI_SHEET) || ss.insertSheet(UI_SHEET, 0);

@@ -4,9 +4,9 @@ Chạy một lần trên Google Sheet của bạn. Code nằm trong [appsscript/
 
 ## 1. Tạo Spreadsheet + dán code
 
-1. Tạo Google Sheet mới (đặt tên gì cũng được).
+1. Tạo một Google Sheet riêng tư mới để kiểm thử. Sau khi nghiệm thu, có thể dùng lại các bước này cho Sheet cá nhân được chọn.
 2. Mở **Extensions → Apps Script**.
-3. Xóa hết nội dung `Code.gs` cũ (nếu có), tạo các file mới dán lần lượt nội dung từ repo:
+3. Dùng **+ → Script** để tạo bảy file có tên tương ứng (`Config`, `DataStore`, `Commands`, `WebAppApi`, `OnEdit`, `Views`, `Setup`). Apps Script hiển thị đuôi `.gs`. Dán nội dung các file `.js` sau vào từng file tương ứng rồi lưu:
    - `Config.js`
    - `DataStore.js`
    - `Commands.js`
@@ -14,7 +14,7 @@ Chạy một lần trên Google Sheet của bạn. Code nằm trong [appsscript/
    - `OnEdit.js`
    - `Views.js`
    - `Setup.js`
-4. Xóa `Sidebar.html` nếu còn (không dùng nữa).
+4. Nếu sao chép từ một project cũ, dùng project thử riêng để tránh trùng hàm `doPost`, `onEdit` và `setupRai`.
 
 ## 2. Chạy setup
 
@@ -25,43 +25,57 @@ Chạy một lần trên Google Sheet của bạn. Code nằm trong [appsscript/
    mặc định còn trống (`Sheet1`, …) bị xóa.
    Sau đó, mỗi lần agent máy A khởi động và kết nối được, bố cục tự được dựng/sửa
    lại (action `setup`). Bước tự động này không xóa sheet nào.
-3. Lấy token: **Project Settings → Script properties → `AGENT_TOKEN`**, copy vào
-   `.env` máy A (`RAI_AGENT_TOKEN`). Token không được ghi vào log.
+3. Mở **Project Settings → Script properties**. `setupRai` lưu `SPREADSHEET_ID` của Sheet vừa tạo và sinh `AGENT_TOKEN` khi chưa có. Đối chiếu ID với phần giữa `/d/` và `/edit` trong URL của Sheet. Sao chép giá trị `AGENT_TOKEN` vào `.env` máy A ở dòng `RAI_AGENT_TOKEN`.
 
-Đã từng dán bản cũ: thay toàn bộ file, chạy lại `setupRai` (các sheet `SESSION`,
-`Lệnh`, `Duyệt` cũ sẽ bị xóa), rồi **Deploy → Manage deployments → New version**.
+Khi kiểm thử chuyển từ bản cũ, dùng bản sao có thể khôi phục trước khi chạy `setupRai`. Hành động này xóa các tab cũ mang tên `SESSION`, `Lệnh`, `Duyệt`.
 
 ## 3. Deploy Web App
 
 1. Apps Script → **Deploy → New deployment**.
 2. Chọn loại **Web app**.
 3. **Execute as:** Me. **Who has access:** Anyone.
-4. Deploy → copy **Web app URL**.
+4. Deploy rồi sao chép **Web app URL** kết thúc bằng `/exec` vào `.env` máy A ở dòng `RAI_WEBAPP_URL`. Khi cập nhật deployment hiện có, chọn **Manage deployments → Edit → New version → Deploy**. [Google Apps Script Web Apps](https://developers.google.com/apps-script/guides/web#deploy_a_script_as_a_web_app)
 
 ## 4. Kiểm tra token
 
-```powershell
-curl -X POST "<WEB_APP_URL>" -H "Content-Type: application/json" `
-  -d '{\"token\":\"sai\",\"action\":\"sync\"}'
-# Kỳ vọng: {"success": false, "error": "unauthorized"}
-```
-
-Request đúng token (thay `<TOKEN>` và `<URL>`):
+Từ PowerShell trên máy A, chạy hai POST trên Sheet thử. Ca token sai phải trả `success=false` và `unauthorized`. Ca token đúng phải trả `success=true` và có `server_time`. Token đúng được nhập ở lời nhắc ẩn và chuyển trong body qua stdin. `--location` cho phép đọc JSON sau redirect của Content Service. [Google Content Service](https://developers.google.com/apps-script/guides/content#redirects)
 
 ```powershell
-curl -X POST "<URL>" -H "Content-Type: application/json" `
-  -d '{\"token\":\"<TOKEN>\",\"action\":\"sync\",\"host_id\":\"host-a1\",\"heartbeat\":true}'
-# Kỳ vọng: {"success": true, "commands": [], ...}
+$raiUrl = Read-Host 'URL /exec của Sheet thử'
+$raiPost = @('--fail', '--silent', '--show-error', '--location', '--max-time', '30',
+    '--header', 'Content-Type: application/json', '--data-binary', '@-')
+$raiRejectedRaw = '{"token":"invalid-test-token","action":"sync"}' | curl.exe @raiPost $raiUrl
+if ($LASTEXITCODE -ne 0) { throw 'Không nhận được phản hồi HTTP cho ca token sai' }
+$raiRejected = $raiRejectedRaw -join '' | ConvertFrom-Json -ErrorAction Stop
+$raiRejected | Select-Object success,error
+if ($raiRejected.success -ne $false -or $raiRejected.error -ne 'unauthorized') {
+    throw 'Kết quả token sai khác kỳ vọng'
+}
+
+$raiCredential = [pscredential]::new('agent', (Read-Host 'AGENT_TOKEN của Sheet thử' -AsSecureString))
+$raiBody = @{
+    token = $raiCredential.GetNetworkCredential().Password
+    action = 'sync'
+} | ConvertTo-Json -Compress
+$raiAcceptedRaw = $raiBody | curl.exe @raiPost $raiUrl
+$raiExit = $LASTEXITCODE
+Remove-Variable -Name raiBody,raiCredential
+if ($raiExit -ne 0) { throw 'Không nhận được phản hồi HTTP cho ca token đúng' }
+$raiAccepted = $raiAcceptedRaw -join '' | ConvertFrom-Json -ErrorAction Stop
+$raiAccepted | Select-Object success,error,server_time
+if ($raiAccepted.success -ne $true -or -not $raiAccepted.server_time) {
+    throw 'Sync chưa thành công. Kiểm tra Project Settings và Apps Script Executions.'
+}
 ```
 
-> Apps Script redirect 302 khi POST — curl tự follow; nếu không follow được thì
-> thêm `-L`.
+Nếu trả `spreadsheet not configured`, chạy `setupRai` trong editor rồi kiểm tra Script Properties và phiên bản Web App. Nếu trả `server error`, xem lần thực thi `doPost` trong **Executions** để xác minh quyền mở Sheet và ID đã lưu.
 
 ## 5. Thử onEdit
 
 1. Vào ô **F2**, gõ `/help` rồi Enter.
 2. Dòng mới xuất hiện ngay ở vùng giữa, trạng thái `xong`, cột "Trả lời" liệt kê lệnh.
 3. Gõ một prompt khi chưa có session → trạng thái `lỗi`, có hướng dẫn.
+4. Khi agent máy A hiện heartbeat, gõ `/projects` để kiểm lệnh đi qua Web App và agent. Chọn một dự án trong danh sách, dùng `/new <dự-án> claude` hoặc `/new <dự-án> codex`, rồi gửi `Chỉ trả lời RAI_SMOKE_OK`. Xác nhận prompt về trạng thái `xong` và thấy câu trả lời cùng session. [Hướng dẫn sử dụng](user-guide.md#2-workflow)
 
 ## Ghi chú
 

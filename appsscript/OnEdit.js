@@ -4,7 +4,7 @@
  */
 
 function onEdit(e) {
-  if (!e || !e.range) return;
+  if (!e || !e.range || !e.source) return;
   const sheet = e.range.getSheet();
   if (sheet.getName() !== UI_SHEET) return;
   const row = e.range.getRow();
@@ -19,7 +19,7 @@ function onInput_(e, sheet) {
   const text = String(value === null || value === undefined ? '' : value).trim();
   if (!text) return;
 
-  withStore(function (store) {
+  withStore(e.source, function (store) {
     // Apps Script can fire twice for one edit: drop an identical line only
     // within a 2s window, so repeating "/ok" later still works.
     const props = PropertiesService.getScriptProperties();
@@ -29,7 +29,7 @@ function onInput_(e, sheet) {
     props.setProperty('last_input', JSON.stringify({ text: text, at: now }));
 
     submitCommand_(store, text, readTemplates_(sheet));
-    renderAll_(store);
+    renderAll_(e.source, store);
   });
   // Cleared only after the command is stored, so nothing typed is ever lost.
   e.range.clearContent();
@@ -38,7 +38,7 @@ function onInput_(e, sheet) {
 function onNote_(e, sheet) {
   const first = e.range.getRow();
   const count = e.range.getNumRows();
-  withStore(function (store) {
+  withStore(e.source, function (store) {
     for (let row = first; row < first + count; row++) {
       const rowId = String(sheet.getRange(row, COLUMN_ROW_ID).getValue());
       const command = rowId ? store.find('command', 'row_id', rowId) : null;
@@ -49,6 +49,6 @@ function onNote_(e, sheet) {
       const note = isFirstLine ? value : (command.note + ' ' + value).trim();
       store.set(command, { note: note });
     }
-    renderAll_(store);
+    renderAll_(e.source, store);
   });
 }
