@@ -180,6 +180,20 @@ def test_single_visible_sheet(env: Env) -> None:
     assert env.view()["sheets"] == ["_data", "Điều khiển"]
 
 
+def test_web_app_claim_uses_configured_spreadsheet(bridge: Bridge) -> None:
+    bridge.call("type", text="/projects")
+    synced = bridge.call(
+        "post", body={"action": "sync", "spreadsheet_id": "ignored-request-id"}
+    )
+    assert synced["success"]
+    [command] = synced["commands"]
+    body = {"action": "claim", "host_id": "h1", "command_id": command["command_id"]}
+    claimed = bridge.call("post", body=body)
+    assert claimed["success"]
+    assert claimed["command"]["command_id"] == command["command_id"]
+    assert bridge.call("post", body=body)["command"] is None
+
+
 def test_new_then_prompt_round_trip(env: Env) -> None:
     env.type("/new proj-a claude api", "xin chao")  # both before the agent polls
     assert env.view()["input"] == ""
@@ -255,10 +269,20 @@ def test_provider_approval_is_visible_and_answerable(env: Env) -> None:
     env.tick()
     assert "rm a.txt" in env.row("xoa file")[REPLY]
     assert env.view()["sessions"][0][3] == "chờ duyệt"
+
+    hint = "nhập /ok hoặc /no vào F2"
+    assert hint in env.view()["header"]
+    env.type("/new proj-a claude other")
+    env.tick()
+    assert hint not in env.view()["header"]
+    env.type("/open 1")
+    assert hint in env.view()["header"]
+
     env.type("/ok")
     env.tick()
     assert ("approval", "7", "True") in env.claude.calls
     assert env.row("/ok")[STATUS] == "xong"
+    assert hint not in env.view()["header"]
 
 
 def test_approve_actions_gate_typed_commands(tmp_path: Path, bridge: Bridge) -> None:

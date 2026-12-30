@@ -7,6 +7,7 @@
 // --- Sheet names ------------------------------------------------------------
 
 const DATA_SHEET = '_data'; // hidden: single source of truth for the UI
+const SPREADSHEET_ID_PROPERTY = 'SPREADSHEET_ID';
 
 // One wide sheet, one row per record; columns reused per kind (see DataStore).
 const MAIN_HEADERS = [

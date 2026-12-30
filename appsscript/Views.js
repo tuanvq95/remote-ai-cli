@@ -85,8 +85,8 @@ function writeRegion_(sheet, column, width, rows) {
   if (rows.length) sheet.getRange(FIRST_DATA_ROW, column, rows.length, width).setValues(rows);
 }
 
-function renderAll_(store) {
-  const sheet = getSpreadsheet().getSheetByName(UI_SHEET);
+function renderAll_(spreadsheet, store) {
+  const sheet = spreadsheet.getSheetByName(UI_SHEET);
   if (!sheet) return;
   const open = getOpenSession_();
   renderHeader_(sheet, store, open);
@@ -105,6 +105,12 @@ function renderHeader_(sheet, store, open) {
         'Chế độ: ' + (session.mode || 'mặc định'),
       ]
     : ['Chưa mở session'];
+  const hasPendingApproval = session && store.ofKind('approval').some(function (approval) {
+    return approval.session_id === open && approval.status === 'PENDING';
+  });
+  if (hasPendingApproval) {
+    parts.unshift('Chờ duyệt. Xem yêu cầu ở cột Trả lời rồi nhập /ok hoặc /no vào F2.');
+  }
   parts.push('Giờ máy A: ' + (formatTime_(beat) || 'chưa kết nối'));
   sheet.getRange(1, COLUMN_CONTENT).setValue(safeText(parts.join('  |  ')));
 }

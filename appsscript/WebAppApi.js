@@ -28,23 +28,29 @@ function doPost(e) {
   }
 
   try {
-    const result = withStore(function (store) {
+    const spreadsheetId = PropertiesService.getScriptProperties().getProperty(SPREADSHEET_ID_PROPERTY);
+    if (!spreadsheetId) {
+      return json_({ success: false, error: 'spreadsheet not configured: run setupRai in the editor' });
+    }
+    // A Web App runs without the editor's active spreadsheet.
+    const spreadsheet = SpreadsheetApp.openById(spreadsheetId);
+    const result = withStore(spreadsheet, function (store) {
       if (action === 'setup') {
-        applyLayout_();
-        renderAll_(store);
+        applyLayout_(spreadsheet);
+        renderAll_(spreadsheet, store);
         return {};
       }
       if (action === 'claim') {
         const claimed = handleClaim_(store, body);
-        if (claimed.command) renderAll_(store);
+        if (claimed.command) renderAll_(spreadsheet, store);
         return claimed;
       }
       const synced = handleSync_(store, body);
       // Idle polls change nothing: only the host clock is redrawn.
       if (store.dirty) {
-        renderAll_(store);
+        renderAll_(spreadsheet, store);
       } else if (body.heartbeat) {
-        const ui = getSpreadsheet().getSheetByName(UI_SHEET);
+        const ui = spreadsheet.getSheetByName(UI_SHEET);
         if (ui) renderHeader_(ui, store, getOpenSession_());
       }
       return synced;
