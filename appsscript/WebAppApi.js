@@ -73,6 +73,7 @@ function handleSync_(store, body) {
   };
 
   if (body.heartbeat) updateConfig_('last_heartbeat', now);
+  if (Array.isArray(body.projects)) applyProjects_(store, body.projects);
 
   // --- output (only what belongs in the "Trả lời" column) ---
   const seen = {};
@@ -133,6 +134,27 @@ function handleSync_(store, body) {
   return { commands: commands, server_time: now };
 }
 
+/** Replace the project list (ids and names only) with machine A's. */
+function applyProjects_(store, projects) {
+  const incoming = projects
+    .filter(function (p) {
+      return p.project_id;
+    })
+    .map(function (p) {
+      return [String(p.project_id), String(p.name || p.project_id)];
+    });
+  const current = store.ofKind('project').map(function (p) {
+    return [p.project_id, p.title];
+  });
+  if (JSON.stringify(incoming) === JSON.stringify(current)) return;
+  store.removeWhere(function (r) {
+    return r.kind === 'project';
+  });
+  incoming.forEach(function (p) {
+    store.add({ row_id: 'prj_' + p[0], kind: 'project', project_id: p[0], title: p[1] });
+  });
+}
+
 function toCommand_(row) {
   return {
     command_id: row.row_id,
@@ -140,6 +162,7 @@ function toCommand_(row) {
     session_id: row.session_id,
     content: row.content,
     prompt: row.detail === 'prompt',
+    approval_id: row.approval_id,
     created_at: row.ts,
   };
 }

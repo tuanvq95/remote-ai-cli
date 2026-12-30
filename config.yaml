@@ -70,22 +70,24 @@ agent:
     enabled: true
     # Empty = auto-detect (%APPDATA%\npm\...\claude.exe, then PATH).
     exe: ""
-    # "" = CLI default. For unattended remote runs consider "plan" or "dontAsk"
-    # so a permission prompt cannot hang the session.
+    # "" = CLI default. Permission prompts go to the sheet (/ok, /no).
+    # "dontAsk" denies instead of asking; "acceptEdits" lets edits through.
     permission_mode: ""
     # e.g. [Read, Grep, Bash] — empty = CLI default (full tool set).
     allowed_tools: []
     startup_timeout_seconds: 15
+    # A tool call that needs permission waits this long for /ok or /no,
+    # then it is denied.
+    approval_timeout_seconds: 600
 
   # M07: Codex adapter (codex app-server JSON-RPC — see spikes/s6 report).
   codex:
     enabled: true
     # Empty = auto-detect (%APPDATA%\npm\codex.cmd, then PATH).
     exe: ""
-    # "never" = unattended (no mid-turn prompts). "on-request" = codex asks
-    # approval mid-turn; those requests now create approvals rows (S4/B5)
-    # answered with /ok /no from the sheet.
-    approval_policy: never
+    # "on-request" = codex asks when it needs to leave the sandbox; answered
+    # with /ok /no from the sheet. "never" = unattended, nothing is asked.
+    approval_policy: on-request
     # "read-only" | "workspace-write" | "danger-full-access"
     sandbox: workspace-write
     # Empty = CLI default model.
