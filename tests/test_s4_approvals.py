@@ -6,8 +6,11 @@ Covers the full path a codex approval request takes:
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+
+import pytest
 
 from fakes import FakeTransport
 from remote_ai_cli.agent_core import AgentCore
@@ -26,6 +29,7 @@ from remote_ai_cli.providers.base import (
     ProviderStatus,
 )
 from remote_ai_cli.session_manager import (
+    SessionError,
     SessionManager,
     attach_approval_recorder,
 )
@@ -166,6 +170,46 @@ def test_two_sessions_no_cross_talk(tmp_path: Path) -> None:
     assert ("resolve", s1, "rpc-A", True) in provider.calls
     assert not any(c[0] == "resolve" and c[2] == "rpc-B" for c in provider.calls)
     assert core.approvals.get(rows["rpc-B"]["approval_id"])["status"] == STATUS_PENDING
+
+
+def test_ok_answers_only_the_request_it_names(tmp_path: Path) -> None:
+    core, db, provider, _events = make_env(tmp_path)
+    sid = core.manager.create("proj-a", "codex")
+    provider.emit_approval(sid, "rpc-1", "first")
+    approval_id = db.one("SELECT approval_id FROM approvals")["approval_id"]
+    core._check_approval(sid, approval_id)
+    for session_id, wanted in ((sid, ""), (sid, "apr-gone"), ("other", approval_id)):
+        with pytest.raises(SessionError):
+            core._check_approval(session_id, wanted)
+
+
+@pytest.mark.parametrize("how", ["turn_end", "cancelled", "terminate"])
+def test_unanswerable_request_is_closed(tmp_path: Path, how: str) -> None:
+    core, db, provider, _events = make_env(tmp_path)
+    core.manager.on_approvals_void = core.void_provider_approvals
+    sid = core.manager.create("proj-a", "codex")
+    provider.emit_approval(sid, "rpc-9", "rm x")
+
+    handle = provider.handles[sid]
+    if how == "turn_end":
+        provider.callbacks[sid](handle, ProviderEvent(kind="result", text="", is_result=True))
+    elif how == "cancelled":
+        event = ProviderEvent(kind="approval_cancelled", text="", approval_id="rpc-9")
+        provider.callbacks[sid](handle, event)
+    else:
+        core.manager.terminate(sid)
+
+    assert db.one("SELECT status FROM approvals")["status"] == STATUS_DENIED
+
+
+def test_claude_requests_use_their_own_timeout(tmp_path: Path) -> None:
+    core, db, _provider, _events = make_env(tmp_path)
+    for provider_name, request_id in (("claude", "c1"), ("codex", "x1")):
+        core.approvals.create_provider_request("s", provider_name, request_id, "d")
+    old = (datetime.now(UTC) - timedelta(seconds=400)).isoformat()
+    db.execute("UPDATE approvals SET created_at = ?", (old,))
+    # codex: 300 s, claude: 600 s
+    assert [r["provider_approval_id"] for r in core.approvals.expire_timeouts()] == ["x1"]
 
 
 def test_claude_noop_approval_still_records(tmp_path: Path) -> None:

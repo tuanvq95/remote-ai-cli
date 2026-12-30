@@ -303,3 +303,30 @@ def test_silent_server_times_out_instead_of_hanging(tmp_path: Path) -> None:
         server.start()
     assert time.monotonic() - started < 15
     assert not server.alive()
+
+
+def test_actions_are_reported_one_line_each() -> None:
+    server, _handle, events = make_server()
+    for item in (
+        {"type": "commandExecution", "command": "npm test", "status": "failed", "exitCode": 1},
+        {"type": "fileChange", "changes": [{"path": "a.py"}], "status": "completed"},
+    ):
+        params = {"threadId": "thread-1", "item": item}
+        server._dispatch({"method": "item/completed", "params": params})
+    lines = [e.text for e in events if e.kind == "tool"]
+    assert lines == ["▸ Lệnh: npm test (exit 1)", "▸ Sửa file: a.py"]
+
+
+def test_model_and_compact_commands() -> None:
+    server, handle, events = make_server()
+    sent: list[tuple[str, dict]] = []
+    server.request_async = lambda m, p, on_error=None: sent.append((m, p))  # type: ignore
+    server.submit_prompt("s1", "/model gpt-x")
+    assert sent == [] and events[-1].is_result and handle.extra["model_override"] == "gpt-x"
+    server.submit_prompt("s1", "hello")
+    assert sent[-1][0] == "turn/start" and sent[-1][1]["model"] == "gpt-x"
+    server._dispatch(
+        {"method": "turn/completed", "params": {"threadId": "thread-1", "turn": {"id": "t"}}}
+    )
+    server.submit_prompt("s1", "/compact")
+    assert sent[-1] == ("thread/compact/start", {"threadId": "thread-1"})
