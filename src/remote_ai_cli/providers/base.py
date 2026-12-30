@@ -31,7 +31,8 @@ class ProviderStatus(StrEnum):
 class ProviderEvent:
     """Structured event extracted from provider output.
 
-    kind: "text" (assistant text) | "system" | "result" (turn finished) | "log"
+    kind: "text" (assistant text) | "tool" (one line per action taken)
+          | "system" | "result" (turn finished) | "log"
           | "approval_request" (M11: provider asks permission to run something)
     """
 
