@@ -45,12 +45,14 @@ class ApprovalManager:
         timeout_seconds: int = 600,
         on_event: _OutputSink | None = None,
         provider_timeout_seconds: float | None = None,
+        claude_timeout_seconds: float | None = None,
     ) -> None:
         self.db = db
         self.host_id = host_id
         self.timeout_seconds = timeout_seconds
         # Mid-turn provider requests block a running turn: own, shorter limit.
         self.provider_timeout_seconds = provider_timeout_seconds or timeout_seconds
+        self.claude_timeout_seconds = claude_timeout_seconds or self.provider_timeout_seconds
         self._on_event = on_event
 
     # --- SQLite CRUD ---------------------------------------------------------
@@ -128,6 +130,24 @@ class ApprovalManager:
             (command_id, self.host_id, STATUS_PENDING),
         )
 
+    def pending_provider(
+        self, session_id: str, provider_approval_id: str = ""
+    ) -> list[sqlite3.Row]:
+        """Unanswered mid-turn requests of one session (all, or one by id)."""
+        return self.db.query(
+            """SELECT * FROM approvals
+               WHERE host_id = ? AND session_id = ? AND status = ?
+                 AND provider_approval_id != '' AND command_id = ''
+                 AND (? = '' OR provider_approval_id = ?)""",
+            (
+                self.host_id,
+                session_id,
+                STATUS_PENDING,
+                provider_approval_id,
+                provider_approval_id,
+            ),
+        )
+
     def decide(
         self,
         approval_id: str,
@@ -167,11 +187,17 @@ class ApprovalManager:
         provider_cutoff = datetime.fromtimestamp(
             now - self.provider_timeout_seconds, tz=UTC
         ).isoformat()
+        claude_cutoff = datetime.fromtimestamp(
+            now - self.claude_timeout_seconds, tz=UTC
+        ).isoformat()
         rows = self.db.query(
             """SELECT * FROM approvals
                WHERE host_id = ? AND status = ?
-                 AND (? OR created_at < CASE WHEN provider_approval_id = '' THEN ? ELSE ? END)""",
-            (self.host_id, STATUS_PENDING, everything, cutoff, provider_cutoff),
+                 AND (? OR created_at < CASE
+                        WHEN provider_approval_id = '' THEN ?
+                        WHEN action = 'PROVIDER:claude' THEN ?
+                        ELSE ? END)""",
+            (self.host_id, STATUS_PENDING, everything, cutoff, claude_cutoff, provider_cutoff),
         )
         for row in rows:
             self.db.execute(

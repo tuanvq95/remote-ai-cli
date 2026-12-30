@@ -96,6 +96,7 @@ def main() -> None:
     # and the sheet have something to decide on.
     attach_approval_recorder(manager, core.record_provider_approval)
     manager.on_turn_end = core.finish_turn
+    manager.on_approvals_void = core.void_provider_approvals
 
     stop = False
 
