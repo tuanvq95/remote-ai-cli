@@ -182,9 +182,7 @@ def test_single_visible_sheet(env: Env) -> None:
 
 def test_web_app_claim_uses_configured_spreadsheet(bridge: Bridge) -> None:
     bridge.call("type", text="/projects")
-    synced = bridge.call(
-        "post", body={"action": "sync", "spreadsheet_id": "ignored-request-id"}
-    )
+    synced = bridge.call("post", body={"action": "sync", "spreadsheet_id": "ignored-request-id"})
     assert synced["success"]
     [command] = synced["commands"]
     body = {"action": "claim", "host_id": "h1", "command_id": command["command_id"]}
@@ -244,7 +242,7 @@ def test_sample_command_and_note(env: Env) -> None:
     env.type("/new proj-a claude", "/review file config")
     env.tick()
     assert ("prompt", env.session_id(), "Review file config") in env.claude.calls
-    env.bridge.call("note", row=4, value="ghi chu")  # newest row
+    env.bridge.call("note", row=5, value="ghi chu")  # newest row
     env.claude.finish(env.session_id(), "ok")
     env.tick()
     assert env.row("/review file config")[NOTE] == "ghi chu"
@@ -271,18 +269,18 @@ def test_provider_approval_is_visible_and_answerable(env: Env) -> None:
     assert env.view()["sessions"][0][3] == "chờ duyệt"
 
     hint = "nhập /ok hoặc /no vào F2"
-    assert hint in env.view()["header"]
+    assert hint in env.view()["hint"] and "rm a.txt" in env.view()["hint"]
     env.type("/new proj-a claude other")
     env.tick()
-    assert hint not in env.view()["header"]
+    assert env.view()["hint"] == ""
     env.type("/open 1")
-    assert hint in env.view()["header"]
+    assert hint in env.view()["hint"]
 
     env.type("/ok")
     env.tick()
     assert ("approval", "7", "True") in env.claude.calls
     assert env.row("/ok")[STATUS] == "xong"
-    assert hint not in env.view()["header"]
+    assert env.view()["hint"] == ""
 
 
 def test_approve_actions_gate_typed_commands(tmp_path: Path, bridge: Bridge) -> None:
@@ -358,23 +356,22 @@ def test_setup_repairs_layout_and_keeps_history(tmp_path: Path, bridge: Bridge) 
     env = Env(tmp_path, bridge)
     env.type("/help")
     before = bridge.call("view")["history"]
-    bridge.call("cell", row=3, column=1, value="broken")
+    bridge.call("cell", row=4, column=1, value="broken")
 
     env.transport.setup_layout()
 
-    assert bridge.call("cell", row=3, column=1) == "#"
+    assert bridge.call("cell", row=4, column=1) == "#"
     assert bridge.call("view")["history"] == before
 
 
 def _samples(bridge: Bridge) -> list[list[str]]:
     return [
-        [bridge.call("cell", row=row, column=column) for column in range(13, 17)]
-        for row in (19, 20)
+        [bridge.call("cell", row=row, column=column) for column in range(13, 17)] for row in (7, 8)
     ]
 
 
 @pytest.mark.parametrize(
-    ("op", "args"), [("deleteRow", {"row": 6}), ("insertColumn", {"column": 3})]
+    ("op", "args"), [("deleteRow", {"row": 3}), ("insertColumn", {"column": 3})]
 )
 def test_setup_keeps_samples_when_cells_shift(
     tmp_path: Path, bridge: Bridge, op: str, args: dict[str, int]
@@ -383,21 +380,36 @@ def test_setup_keeps_samples_when_cells_shift(
     env.type("/help")
     history = bridge.call("view")["history"]
     for column, value in enumerate(["/fix", "Sửa lỗi", "Fix {noidung}", "=x"], start=13):
-        bridge.call("cell", row=20, column=column, value=value)
+        bridge.call("cell", row=8, column=column, value=value)
     samples = _samples(bridge)
     bridge.call(op, **args)
 
     env.transport.setup_layout()
 
     assert _samples(bridge) == samples
-    assert bridge.call("cell", row=18, column=13) == "Lệnh"
+    assert bridge.call("cell", row=6, column=13) == "Lệnh"
     assert bridge.call("view")["history"] == history
+
+
+def test_setup_moves_samples_from_the_previous_layout(env: Env) -> None:
+    bridge = env.bridge
+    for row in (5, 6, 7):  # this sheet: the old one had them at 17-20
+        for column in range(13, 17):
+            bridge.call("cell", row=row, column=column, value="")
+    old = [["LỆNH MẪU (sửa được)"], ["Lệnh", "Mô tả", "Claude", "Codex"], ["/cu", "Cũ", "c", "x"]]
+    for row, line in enumerate(old, start=17):
+        for column, value in enumerate(line, start=13):
+            bridge.call("cell", row=row, column=column, value=value)
+
+    env.transport.setup_layout()
+
+    assert env.view()["samples"] == [["LỆNH MẪU (sửa được)", "", "", ""], old[1], old[2]]
 
 
 def test_setup_does_not_restore_deleted_sample(tmp_path: Path, bridge: Bridge) -> None:
     env = Env(tmp_path, bridge)
     for column in range(13, 17):
-        bridge.call("cell", row=19, column=column, value="")
+        bridge.call("cell", row=7, column=column, value="")
     env.transport.setup_layout()
     assert _samples(bridge)[0] == ["", "", "", ""]
 
@@ -422,3 +434,211 @@ def test_values_that_look_like_numbers_or_dates_survive(env: Env) -> None:
     env.claude.finish(env.session_id(), "50%")
     env.tick()
     assert env.row("1/2")[REPLY] == "50%"
+
+
+# --- S7: pickers, frozen rows, session switching --------------------------------
+
+
+def two_projects(tmp_path: Path, bridge: Bridge) -> Env:
+    projects = [{"project_id": p, "working_dir": str(tmp_path)} for p in ("proj-a", "proj-b")]
+    env = Env(tmp_path, bridge)
+    env.core.cfg.agent.projects = AgentConfig(projects=projects).projects
+    ProjectRegistry(env.core.cfg, env.db).sync()
+    env.core.mirror_projects()
+    env.tick()
+    return env
+
+
+def history_text(env: Env) -> list[str]:
+    return [line[CONTENT] for line in env.view()["history"]]
+
+
+def test_frozen_rows_and_grouped_commands(env: Env) -> None:
+    view = env.view()
+    assert view["frozenRows"] == 4
+    assert view["commands"][0] == ["TRA CỨU", "SESSION", "LƯỢT CHẠY", "DUYỆT · NGỮ CẢNH", "MẪU"]
+    assert view["commands"][1] == ["/help", "/new", "/stop", "/ok · /no", "/review"]
+    listed = {
+        name for row in view["commands"][1:] for cell in row[:4] for name in cell.split(" · ")
+    }
+    assert len(listed - {""}) == 15
+    assert view["samples"][0][0] == "LỆNH MẪU (sửa được)"
+    assert view["samples"][2][0] == "/review"
+
+
+def test_pickers_filter_and_switch_history(tmp_path: Path, bridge: Bridge) -> None:
+    env = two_projects(tmp_path, bridge)
+    assert env.view()["projectChoices"] == ["Tất cả", "proj-a", "proj-b"]
+    env.type("/new proj-a claude same", "cua a1")
+    env.type("/new proj-b claude b", "cua b")
+    env.type("/new proj-a claude same", "cua a2")
+    env.tick()
+    assert env.view()["sessionChoices"] == [
+        "1 · same · claude",
+        "2 · b · claude",
+        "3 · same · claude",
+    ]
+
+    env.bridge.call("pick", row=1, value="proj-b")
+    view = env.view()
+    assert view["session"] == "2 · b · claude"
+    assert view["sessions"] == [["> 2", "b", "claude", "chạy"]]
+    assert history_text(env) == ["cua b", "/new proj-b claude b"]
+
+    env.bridge.call("pick", row=1, value="proj-a")  # most recently used wins
+    assert env.view()["session"] == "3 · same · claude"
+    env.bridge.call("pick", row=2, value="1 · same · claude")  # twin title
+    assert history_text(env) == ["cua a1", "/new proj-a claude same"]
+
+    env.type("/open 2")  # outside the filter: the filter follows
+    assert env.view()["project"] == "proj-b"
+    assert env.view()["session"] == "2 · b · claude"
+
+
+@pytest.mark.parametrize("row,value", [(1, ""), (1, "nope"), (2, ""), (2, "99 · x"), (2, "abc")])
+def test_unusable_picker_value_is_redrawn(
+    tmp_path: Path, bridge: Bridge, row: int, value: str
+) -> None:
+    env = two_projects(tmp_path, bridge)
+    env.type("/new proj-a claude one", "hello")
+    env.tick()
+    before = env.view()
+    env.bridge.call("pick", row=row, value=value)
+    after = env.view()
+    for key in ("project", "session", "history"):
+        assert after[key] == before[key]
+
+
+def test_project_without_session_shows_nothing(tmp_path: Path, bridge: Bridge) -> None:
+    env = two_projects(tmp_path, bridge)
+    env.type("/new proj-a claude one", "hello")
+    env.tick()
+    env.bridge.call("pick", row=1, value="proj-b")
+    view = env.view()
+    assert (view["project"], view["session"]) == ("proj-b", "")
+    assert view["sessions"] == [] and view["history"] == []
+    env.bridge.call("pick", row=1, value="Tất cả")
+    assert len(env.view()["sessions"]) == 1
+
+
+def test_removed_project_leaves_the_picker(tmp_path: Path, bridge: Bridge) -> None:
+    env = two_projects(tmp_path, bridge)
+    env.type("/new proj-b claude gone")
+    env.tick()
+    env.bridge.call("pick", row=1, value="proj-b")
+    env.db.execute("UPDATE projects SET allowed = 0 WHERE project_id = 'proj-b'")
+    env.core.mirror_projects()
+    env.tick()
+    view = env.view()
+    assert view["projectChoices"] == ["Tất cả", "proj-a"]
+    assert view["project"] == "Tất cả" and len(view["sessions"]) == 1
+
+
+def test_project_list_survives_a_failed_send(tmp_path: Path, bridge: Bridge) -> None:
+    env = Env(tmp_path, bridge)
+    env.client.offline = True
+    env.core.mirror_projects()
+    env.transport.flush_pending()
+    env.client.offline = False
+    env.transport.flush_pending()
+    assert env.view()["projectChoices"] == ["Tất cả", "proj-a"]
+
+
+@pytest.mark.parametrize("extra,hidden", [(8, 0), (9, 1)])
+def test_history_keeps_nine_and_says_what_is_hidden(env: Env, extra: int, hidden: int) -> None:
+    env.type("/new proj-a claude")  # the first of the session's commands
+    env.tick()
+    env.type(*[f"p{i}" for i in range(extra)])
+    lines = history_text(env)
+    assert len(lines) == 9 + hidden
+    assert ("còn 1 lệnh cũ hơn" in lines[-1]) is bool(hidden)
+
+
+# --- approvals shown on the sheet, tool lines, CLI commands ----------------------
+
+
+def waiting(env: Env, approval_id: str, text: str) -> None:
+    sid = env.session_id()
+    env.claude.handles[sid].status = ProviderStatus.PENDING_APPROVAL
+    request = ProviderEvent(kind="approval_request", text=text, approval_id=approval_id)
+    env.claude.emit(sid, request)
+
+
+def answered(env: Env) -> list[str]:
+    return [c[1] for c in env.claude.calls if c[0] == "approval"]
+
+
+def test_ok_cannot_approve_an_unseen_request(env: Env) -> None:
+    env.type("/new proj-a claude", "viec")
+    env.tick()
+    env.type("/ok")  # typed before anything was asked
+    waiting(env, "r1", "Bash: rm -rf build")
+    env.tick()
+    assert answered(env) == []
+    assert env.row("/ok")[STATUS] == "lỗi"
+
+
+def test_ok_follows_the_request_that_was_shown(env: Env) -> None:
+    env.manager.on_approvals_void = env.core.void_provider_approvals
+    env.type("/new proj-a claude", "viec")
+    env.tick()
+    waiting(env, "r1", "Bash: first")
+    waiting(env, "r2", "Bash: second")
+    env.tick()
+    env.type("/ok")  # the sheet shows r1 ...
+    env.claude.emit(env.session_id(), ProviderEvent("approval_cancelled", "", approval_id="r1"))
+    env.tick()  # ... which is gone by the time machine A reads the line
+    assert answered(env) == []
+    assert "hết hiệu lực" in env.row("/ok")[REPLY]
+
+
+@pytest.mark.parametrize("request_text", ["Bash: echo hi\nrm -rf x", "Bash: " + "a" * 200])
+def test_hint_says_when_it_is_cut(env: Env, request_text: str) -> None:
+    env.type("/new proj-a claude", "viec")
+    env.tick()
+    waiting(env, "r1", request_text)
+    env.tick()
+    assert "CÒN NỮA" in env.view()["hint"]
+
+
+def test_prompt_while_waiting_keeps_waiting_status(env: Env) -> None:
+    env.type("/new proj-a claude", "viec")
+    env.tick()
+    waiting(env, "r1", "Bash: x")
+    env.type("them")
+    env.tick()
+    assert env.view()["sessions"][0][3] == "chờ duyệt"
+
+
+def test_tool_lines_reach_the_reply_column(env: Env) -> None:
+    env.type("/new proj-a claude", "viec")
+    env.tick()
+    env.claude.emit(env.session_id(), ProviderEvent(kind="tool", text="▸ Bash: npm test"))
+    env.tick()
+    assert "▸ Bash: npm test" in env.row("viec")[REPLY]
+
+
+def test_clear_starts_a_new_conversation(env: Env) -> None:
+    env.type("/new proj-a claude", "viec")
+    env.tick()
+    sid = env.session_id()
+    env.claude.finish(sid, "xong")
+    env.tick()
+    env.type("/clear")
+    env.tick()
+    assert ("close", sid) in env.claude.calls
+    assert env.claude.handles[sid].provider_session_id == f"p-{sid}"  # not a resume id
+    assert env.row("/clear")[STATUS] == "xong"
+    assert env.row("viec")[REPLY] == "xong"  # history on the sheet stays
+
+
+@pytest.mark.parametrize("typed", ["/compact", "/context", "/model opus"])
+def test_cli_command_is_answered_on_its_own_line(env: Env, typed: str) -> None:
+    env.type("/new proj-a claude")
+    env.tick()
+    env.type(typed)
+    env.tick()
+    assert ("prompt", env.session_id(), typed) in env.claude.calls
+    env.claude.finish(env.session_id(), "tra loi")
+    env.tick()
+    assert env.row(typed)[STATUS:NOTE] == ["xong", "tra loi"]
