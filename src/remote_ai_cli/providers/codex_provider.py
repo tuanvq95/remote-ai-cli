@@ -83,6 +83,10 @@ class _SessionEntry:
     # One turn at a time; later prompts wait here for turn/completed.
     prompts: deque[str] = field(default_factory=deque)
     turn_active: bool = False
+    model: str = ""  # /model choice, applied from the next turn
+    default_model: str = ""
+    context_tokens: int = 0
+    context_window: int = 0
 
 
 class CodexProvider:
@@ -100,6 +104,7 @@ class CodexProvider:
     ) -> None:
         self._exe = codex_exe or find_codex_exe()
         self._approval_policy = approval_policy
+        self._models: dict[str, str] = {}
         self._sandbox = sandbox
         self._model = model
         self._startup_timeout = startup_timeout
@@ -131,8 +136,9 @@ class CodexProvider:
         params: dict[str, Any] = {"cwd": cwd, "approvalPolicy": self._approval_policy}
         if mode or self._sandbox:
             params["sandbox"] = mode or self._sandbox
-        if self._model:
-            params["model"] = self._model
+        model = self._models.get(session_id) or self._model
+        if model:
+            params["model"] = model
         try:
             if handle.provider_session_id:
                 # Recovery path (M12): reattach to the existing thread.
@@ -149,6 +155,11 @@ class CodexProvider:
             self._threads[session_id] = thread_id
             handle.status = ProviderStatus.IDLE
             server.attach(session_id, handle)
+            server.set_models(
+                session_id,
+                self._models.get(session_id, ""),
+                str((result or {}).get("model") or model),
+            )
         except Exception as exc:
             handle.status = ProviderStatus.ERROR
             handle.last_error = str(exc)
@@ -174,7 +185,14 @@ class CodexProvider:
         if server is not None:
             server.detach(session.session_id)
         self._threads.pop(session.session_id, None)
+        chosen = session.extra.get("model_override")
+        if chosen:
+            self._models[session.session_id] = str(chosen)
         session.status = ProviderStatus.CLOSED
+
+    def info(self, session: ProviderSession) -> str:
+        server = self._server
+        return server.usage_line(session.session_id) if server is not None else ""
 
     def on_event(self, session: ProviderSession, callback: EventCallback) -> None:
         server = self._require_server()
@@ -390,15 +408,36 @@ class _CodexServer:
                 entry.turn_active = False
                 return
             prompt = entry.prompts.popleft()
+        words = prompt.split()
+        if words and words[0] in ("/model", "/context"):
+            self._run_local_command(entry, words)
+            return
         entry.handle.status = ProviderStatus.RUNNING
+        method = "turn/start"
+        params: dict[str, Any] = {"threadId": entry.handle.provider_session_id}
+        if words == ["/compact"]:
+            method = "thread/compact/start"
+        else:
+            params["input"] = [{"type": "text", "text": prompt}]
+            if entry.model:
+                params["model"] = entry.model
         self.request_async(
-            "turn/start",
-            {
-                "threadId": entry.handle.provider_session_id,
-                "input": [{"type": "text", "text": prompt}],
-            },
-            on_error=lambda message: self._turn_rejected(entry, message),
+            method, params, on_error=lambda message: self._turn_rejected(entry, message)
         )
+
+    def _run_local_command(self, entry: _SessionEntry, words: list[str]) -> None:
+        """/model and /context are answered here, in their turn in the queue."""
+        session_id = entry.handle.session_id
+        if words[0] == "/model" and len(words) > 1:
+            entry.model = words[1]
+            entry.handle.extra["model_override"] = words[1]
+            text = f"Đã chọn model {words[1]}, áp dụng từ lượt sau"
+        else:
+            text = self.usage_line(session_id) or "Chưa có số liệu — gửi một prompt trước"
+        entry.handle.status = ProviderStatus.IDLE
+        self._invoke(entry, ProviderEvent(kind="text", text=text))
+        self._invoke(entry, ProviderEvent(kind="result", text=text, is_result=True))
+        self._start_next_turn(entry)
 
     def _turn_rejected(self, entry: _SessionEntry, message: str) -> None:
         """turn/start failed: no turn/completed will ever come for it."""
@@ -418,6 +457,26 @@ class _CodexServer:
     def detach(self, session_id: str) -> None:
         with self._sessions_lock:
             self._sessions.pop(session_id, None)
+
+    def set_models(self, session_id: str, chosen: str, default: str) -> None:
+        with self._sessions_lock:
+            entry = self._sessions.get(session_id)
+            if entry is not None:
+                entry.model = chosen
+                entry.default_model = default
+
+    def usage_line(self, session_id: str) -> str:
+        with self._sessions_lock:
+            entry = self._sessions.get(session_id)
+        if entry is None:
+            return ""
+        parts = []
+        if entry.model or entry.default_model:
+            parts.append(f"model {entry.model or entry.default_model}")
+        if entry.context_tokens:
+            window = f" / {entry.context_window:,}" if entry.context_window else ""
+            parts.append(f"ngữ cảnh {entry.context_tokens:,}{window} token")
+        return " · ".join(parts)
 
     def set_callback(self, session_id: str, callback: EventCallback) -> None:
         with self._sessions_lock:
@@ -585,6 +644,10 @@ class _CodexServer:
         elif method == "item/agentMessage/delta":
             # Text is taken once, from item/completed; deltas would duplicate it.
             handle.status = ProviderStatus.RUNNING
+        elif method == "thread/tokenUsage/updated":
+            usage = params.get("tokenUsage") or {}
+            entry.context_tokens = int((usage.get("last") or {}).get("totalTokens") or 0)
+            entry.context_window = int(usage.get("modelContextWindow") or 0)
         elif method == "item/completed":
             self._handle_item_completed(entry, params.get("item") or {})
         elif method == "turn/completed":
@@ -641,6 +704,27 @@ class _CodexServer:
             if output:
                 line += "\n" + output[-4000:]
             self._invoke(entry, ProviderEvent(kind="log", text=line))
+            first, _, rest = cmd.partition("\n")
+            done = f"▸ Lệnh: {first[:200]}" + (" …" if rest or len(first) > 200 else "")
+            if status == "declined":
+                done += " (bị từ chối)"
+            elif exit_code:
+                done += f" (exit {exit_code})"
+            self._invoke(entry, ProviderEvent(kind="tool", text=done))
+        elif itype == "fileChange":
+            paths = [str(c.get("path")) for c in item.get("changes") or []]
+            refused = " (bị từ chối)" if item.get("status") == "declined" else ""
+            more = f" … (+{len(paths) - 10} file)" if len(paths) > 10 else ""
+            text = f"▸ Sửa file: {', '.join(paths[:10])}{more}{refused}"
+            self._invoke(entry, ProviderEvent(kind="tool", text=text))
+        elif itype == "mcpToolCall":
+            text = f"▸ {item.get('server')}.{item.get('tool')}"
+            self._invoke(entry, ProviderEvent(kind="tool", text=text))
+        elif itype == "webSearch":
+            text = f"▸ Tìm web: {str(item.get('query') or '')[:200]}"
+            self._invoke(entry, ProviderEvent(kind="tool", text=text))
+        elif itype == "contextCompaction":
+            self._invoke(entry, ProviderEvent(kind="tool", text="▸ Đã nén ngữ cảnh"))
 
     @staticmethod
     def _map_thread_status(status: Any) -> ProviderStatus:

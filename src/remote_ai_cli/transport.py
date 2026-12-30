@@ -64,6 +64,10 @@ class Transport(Protocol):
         """Update an approval decision."""
         ...
 
+    def mirror_projects(self, projects: list[dict[str, str]]) -> None:
+        """Replace the sheet's project list (ids and names, never paths)."""
+        ...
+
     def flush_pending(self) -> None:
         """Ship queued mirrors in one request; keep them for later on failure."""
         ...
