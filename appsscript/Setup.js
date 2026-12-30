@@ -7,7 +7,16 @@
 
 const DEFAULT_SHEET_NAMES = ['Sheet1', 'Trang tính1', 'シート1'];
 const SAMPLE_TITLE = 'LỆNH MẪU (sửa được)';
-const UI_COLUMN_WIDTHS = [40, 110, 60, 80, 20, 240, 80, 480, 160, 70, 40, 20, 220, 240, 180, 180];
+// Narrow enough for M:Q to fit on a 1920px screen.
+const UI_COLUMN_WIDTHS = [60, 110, 60, 80, 20, 240, 80, 420, 160, 70, 40, 20, 110, 110, 150, 150, 90];
+
+// Frozen rows of the right region: group name, then up to three commands.
+const COMMAND_GROUPS = [
+  ['TRA CỨU', '/help', '/projects', '/status · /context'],
+  ['SESSION', '/new', '/open', '/resume'],
+  ['LƯỢT CHẠY', '/stop', '/end', '/mode · /model'],
+  ['DUYỆT · NGỮ CẢNH', '/ok · /no', '/clear', '/compact'],
+];
 
 function setupRai() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -62,28 +71,24 @@ function applyLayout_(ss) {
     );
   };
 
-  put(1, 1, [['SESSION']]);
+  put(PROJECT_ROW, 1, [['Dự án']]);
+  put(SESSION_ROW, 1, [['Session']]);
   put(HEADER_ROW, 1, [['#', 'Tên', 'Loại', 'Tình trạng']]);
   put(HEADER_ROW, COLUMN_CONTENT, [['Nội dung', 'Trạng thái', 'Trả lời', 'Ghi chú', 'Giờ', 'id']]);
-  put(1, COLUMN_RIGHT, [['GHI CHÚ LỆNH']]);
-  put(HEADER_ROW, COLUMN_RIGHT, [
-    ['Lệnh', 'Mô tả'],
-    ['/help', 'Giải thích chi tiết các lệnh'],
-    ['/projects', 'Liệt kê dự án được phép'],
-    ['/new <dự án> <claude|codex> [tên]', 'Tạo session và mở luôn'],
-    ['/open <số>', 'Chuyển sang session khác'],
-    ['/status', 'Tình trạng session đang mở'],
-    ['/stop', 'Ngắt lượt đang chạy, giữ session'],
-    ['/end', 'Đóng session'],
-    ['/resume', 'Mở lại session đã đóng hoặc lỗi'],
-    ['/mode <chế độ>', 'Đổi chế độ quyền, không vượt mức máy A'],
-    ['/ok', 'Đồng ý hành động đang chờ duyệt'],
-    ['/no [lý do]', 'Từ chối hành động đang chờ duyệt'],
-  ]);
+  COMMAND_GROUPS.forEach(function (group, i) {
+    put(1, COLUMN_RIGHT + i, group.map(function (name) {
+      return [name];
+    }));
+  });
+  put(1, COLUMN_QUICK_SAMPLES, [['MẪU']]);
 
   put(SAMPLE_HEADER_ROW - 1, COLUMN_RIGHT, [[SAMPLE_TITLE]]);
   put(SAMPLE_HEADER_ROW, COLUMN_RIGHT, [['Lệnh', 'Mô tả', 'Claude', 'Codex']]);
   if (samples.length) put(SAMPLE_HEADER_ROW + 1, COLUMN_RIGHT, samples);
+
+  ['B1:D1', 'B2:D2', 'F3:J3'].forEach(function (a1) {
+    ui.getRange(a1).merge();
+  });
 
   // Input box: plain text so "=..." is never evaluated as a formula.
   ui.getRange('F2:J2').merge().setNumberFormat('@');
