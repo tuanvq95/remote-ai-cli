@@ -14,13 +14,20 @@ const HELP_TEXT = [
   '/stop — ngắt lượt đang chạy, giữ session',
   '/end — đóng session',
   '/resume — mở lại session đã đóng hoặc lỗi',
+  '/clear — xóa ngữ cảnh, bắt đầu hội thoại mới trong session này',
+  '/compact — nén ngữ cảnh',
+  '/context — xem mức dùng ngữ cảnh',
+  '/model [tên] — xem hoặc đổi model',
   '/mode <chế độ> — Claude: plan, dontAsk, default, acceptEdits; Codex: read-only, workspace-write',
   '/ok — đồng ý hành động đang chờ duyệt',
   '/no [lý do] — từ chối hành động đang chờ duyệt',
   'Dòng không bắt đầu bằng / là prompt gửi cho AI. Lệnh mẫu ở vùng phải dùng {noidung}.',
 ].join('\n');
 
-const NEEDS_SESSION = new Set(['/status', '/stop', '/end', '/resume', '/mode', '/ok', '/no']);
+const NEEDS_SESSION = new Set([
+  '/status', '/stop', '/end', '/resume', '/mode', '/ok', '/no',
+  '/clear', '/compact', '/context', '/model',
+]);
 
 function submitCommand_(store, text, templates) {
   const parsed = parseCommand(text);
@@ -87,6 +94,13 @@ function submitCommand_(store, text, templates) {
     setOpenSession_(sessionId);
   } else if (NEEDS_SESSION.has(parsed.name) && !session) {
     return reject(noSession);
+  } else if (parsed.name === '/ok' || parsed.name === '/no') {
+    const shown = PropertiesService.getScriptProperties().getProperty('shown_approval') || '';
+    const approval = shown ? store.find('approval', 'approval_id', shown) : null;
+    if (!approval || approval.status !== 'PENDING' || approval.session_id !== open) {
+      return reject('Không có hành động nào đang chờ duyệt ở dòng 3');
+    }
+    record.approval_id = shown;
   }
   store.add(record);
 }
