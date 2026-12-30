@@ -1,7 +1,8 @@
 # REMOTE AI CONTROLLER
 
-**Version:** 3.0 (bản cá nhân, giao diện trang tính)
+**Version:** 3.1 (bản cá nhân, giao diện trang tính)
 **Bản trước:** [main.v2.md](main.v2.md)
+**Thay đổi 3.1 (2026-12-30):** dropdown chọn dự án/session, cố định 4 dòng đầu, nạp lại lịch sử khi đổi session, đối chiếu hành vi CLI (§8). Chưa code, xem sprint S7–S8.
 
 ## 1. Mục tiêu
 
@@ -9,7 +10,7 @@ Một người dùng điều khiển Claude Code và Codex trên máy A (Windows
 
 - Máy B chỉ cần trình duyệt.
 - Giao diện nhìn như một trang tính bình thường: không sidebar, không menu riêng, không nút bấm, không màu mè.
-- Toàn bộ thao tác là gõ vào ô rồi Enter.
+- Thao tác là gõ vào ô rồi Enter, hoặc chọn dự án/session ở 2 ô dropdown.
 
 ## 2. Kiến trúc
 
@@ -25,23 +26,30 @@ Máy B: Google Sheet  <-->  Apps Script Web App (doPost)  <--HTTPS--  Máy A: Py
 
 ## 3. Giao diện trang tính
 
-Chỉ một sheet hiển thị, chia 3 vùng. Không dropdown, checkbox hay nút. Mọi điều khiển là lệnh gõ vào **ô nhập** rồi Enter; không bắt đầu bằng `/` là prompt gửi cho AI.
+Chỉ một sheet hiển thị, chia 3 vùng. Không checkbox hay nút; dropdown chỉ dùng cho 2 ô chọn dự án và session. Mọi điều khiển khác là lệnh gõ vào **ô nhập** rồi Enter; không bắt đầu bằng `/` là prompt gửi cho AI.
 
 ```text
-| SESSION (trái)      | VÙNG LÀM VIỆC (giữa)                            | GHI CHÚ LỆNH (phải) |
-| # Tên Loại Tình trạng | Session, dự án, loại, chế độ, giờ máy A        | Lệnh | Mô tả        |
-| 1 api claude chạy   | Ô nhập: [..................................]    | /help ...           |
-| 2 web codex  rảnh   | Nội dung | Trạng thái | Trả lời | Ghi chú | Giờ | Lệnh mẫu            |
-|                     | (mới nhất ở trên)                               | Tên | Claude | Codex |
+   | TRÁI (A:D)              | GIỮA (F:J)                              | PHẢI (M:Q)
+ 1 | Dự án   [ proj-a     ▼] | Session, dự án, loại, chế độ, giờ máy A | TRA CỨU   | SESSION | LƯỢT CHẠY | DUYỆT | MẪU
+ 2 | Session [ 1 · api    ▼] | › [ ô nhập ......................... ]  | /help     | /new    | /stop     | /ok   | /review
+ 3 |                         | Đang chờ duyệt: <hành động> /ok /no     | /projects | /open   | /end      | /no   |
+ 4 | # Tên Loại Tình trạng   | Nội dung | Trạng thái | Trả lời | ...   | /status   | /resume | /mode     |       |
+ ------------------------------------------- cố định 4 dòng -------------------------------------------
+ 5+| 1 api claude chạy       | (lịch sử, mới nhất ở trên)              | LỆNH MẪU (sửa được): Lệnh | Mô tả | Claude | Codex
 ```
 
-- Ô nhập cố định ở đầu vùng giữa, lịch sử mới nhất nằm ngay dưới, nên hai vùng bên luôn trong tầm nhìn.
+- **4 dòng đầu cố định**: ô chọn, ô nhập, gợi ý duyệt, tiêu đề cột và lệnh hệ thống không trôi khi lịch sử dài.
+- Vùng phải chia 5 cột theo nhóm (M–Q), dòng 1 là tên nhóm, dòng 2–4 là lệnh. Cột `MẪU` hiện tối đa 3 lệnh mẫu đầu tiên. Mô tả và tham số xem bằng `/help`. Cột hẹp để thấy đủ M–Q trên màn hình 1920px.
+- Bảng lệnh mẫu người dùng sửa được nằm từ dòng 5.
 - Gửi xong, lệnh chuyển xuống lịch sử với trạng thái "chờ" và ô nhập trống ngay (`onEdit`).
-- Vùng trái đánh số session; `/open <số>` để đổi session ở vùng giữa. Session đang mở được đánh dấu `>`.
+- Vùng trái đánh số session; đổi session ở vùng giữa bằng dropdown Session hoặc `/open <số>`. Session đang mở được đánh dấu `>`.
+- **Dropdown Dự án:** danh sách dự án do máy A gửi lên (chỉ `project_id`, tên; không gửi đường dẫn). Chọn dự án thì vùng trái và dropdown Session chỉ còn session của dự án đó, và mở session cập nhật gần nhất; chưa có session thì vùng giữa trống. Có mục "Tất cả".
+- **Đổi session** (dropdown hoặc `/open`): xóa toàn bộ vùng lịch sử rồi dựng lại lịch sử, ghi chú, trạng thái chờ duyệt của session mới; 2 dropdown cập nhật theo. Xử lý tại Apps Script, không cần máy A. Giống đổi hội thoại trong CLI: không sót dòng của session cũ.
+- Giá trị dropdown chỉ để chọn hiển thị; quyền chạy vẫn do máy A kiểm tra.
 - Lịch sử và ghi chú của các session lưu ở một tab dữ liệu ẩn để đổi session được ngay.
 - Trả lời dài được chia nhiều dòng, chỉ chèn ô trong vùng giữa để không xô lệch hai vùng bên.
 
-### 3.1. Lệnh hệ thống (vùng phải, chỉ đọc)
+### 3.1. Lệnh hệ thống (vùng phải dòng 1–4, chỉ đọc)
 
 | Lệnh | Mô tả |
 |---|---|
@@ -56,6 +64,10 @@ Chỉ một sheet hiển thị, chia 3 vùng. Không dropdown, checkbox hay nút
 | `/mode <chế độ>` | Đổi chế độ quyền, không vượt mức tối đa ở máy A |
 | `/ok` | Đồng ý hành động đang chờ duyệt |
 | `/no [lý do]` | Từ chối hành động đang chờ duyệt |
+| `/clear` | Xóa ngữ cảnh AI, giữ session và lịch sử trên Sheet |
+| `/compact` | Nén ngữ cảnh |
+| `/context` | Xem mức dùng ngữ cảnh |
+| `/model [tên]` | Xem hoặc đổi model |
 
 - Lệnh áp dụng cho session đang mở.
 - `/open`, `/status`, `/stop`, `/end`, `/ok`, `/no` được xử lý cả khi session đang chạy.
@@ -80,12 +92,12 @@ Chỉ một sheet hiển thị, chia 3 vùng. Không dropdown, checkbox hay nút
 
 | Xử lý ở đâu | Lệnh |
 |---|---|
-| Apps Script, ngay lập tức | `/help`, `/open`, lệnh sai |
+| Apps Script, ngay lập tức | `/help`, `/open`, chọn dropdown, lệnh sai |
 | Agent máy A, theo chu kỳ poll | Prompt, lệnh mẫu và các lệnh còn lại |
 
 - Tab dữ liệu ẩn là nơi lưu hiển thị; vùng giữa chỉ là bản dựng của session đang mở. Output của session không mở vẫn được ghi vào tab ẩn.
 - Mọi thao tác ghi dùng `LockService` và tìm dòng theo `row_id`, không theo số dòng.
-- Vùng giữa chỉ hiện 50 lệnh gần nhất.
+- Vùng giữa chỉ hiện 9 lệnh gần nhất, kèm dòng báo số lệnh cũ hơn đã ẩn. Tab ẩn vẫn giữ 7 ngày.
 - Tên dự án và tên session không chứa khoảng trắng.
 
 ## 4. Giao tiếp
@@ -119,3 +131,16 @@ Nhiều người dùng, nhiều host, sidebar, terminal ConPTY, HMAC/nonce, secr
 ## 7. Definition of Done
 
 Từ máy B, chỉ dùng Google Sheet: tạo session, gửi prompt, thấy trả lời, nhập tiếp, ngắt, đóng, chạy nhiều session, duyệt hành động. Agent tự phục hồi sau mất mạng hoặc restart và không chạy lại prompt đã chạy.
+
+## 8. Tương đương hành vi CLI
+
+Mục tiêu: thao tác trên Sheet cho kết quả như ngồi trước CLI, trong giới hạn của một trang tính.
+
+| Bắt buộc | Nội dung |
+|---|---|
+| Thấy việc AI đang làm | Lệnh đã chạy, file đã sửa hiện trong "Trả lời" (tóm tắt 1 dòng mỗi hành động) |
+| Xin phép | Claude và Codex đều hỏi và chờ `/ok` `/no` (Claude qua `--permission-prompt-tool stdio`). Quá hạn thì tự từ chối |
+| Lịch sử | Đổi session hoặc resume thấy lại đúng hội thoại |
+| Ngắt | `/stop` tương đương Esc, session dùng tiếp được |
+
+Chấp nhận khác CLI: trả lời hiện theo từng khối sau mỗi chu kỳ poll (không chạy từng chữ); lịch sử mới nhất ở trên; không có phím tắt, tự hoàn thành lệnh, hội thoại tạo trực tiếp trên CLI máy A.
