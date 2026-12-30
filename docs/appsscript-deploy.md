@@ -29,6 +29,13 @@ Chạy một lần trên Google Sheet của bạn. Code nằm trong [appsscript/
 
 Khi kiểm thử chuyển từ bản cũ, dùng bản sao có thể khôi phục trước khi chạy `setupRai`. Hành động này xóa các tab cũ mang tên `SESSION`, `Lệnh`, `Duyệt`.
 
+### Nâng cấp bản đã deploy
+
+1. Thay nội dung **cả bảy file** `.js` trong Apps Script editor rồi lưu.
+2. Chạy `setupRai` trong editor. Lịch sử, ghi chú và lệnh mẫu được giữ; bố cục được dựng lại (lệnh mẫu chuyển lên dòng 5).
+3. **Deploy → Manage deployments → Edit → New version → Deploy**.
+4. Khởi động lại agent ở máy A để gửi danh sách dự án cho dropdown.
+
 ## 3. Deploy Web App
 
 1. Apps Script → **Deploy → New deployment**.

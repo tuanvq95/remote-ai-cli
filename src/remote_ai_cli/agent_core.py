@@ -77,6 +77,7 @@ class AgentCore:
             timeout_seconds=cfg.agent.approval_timeout_seconds,
             on_event=self.emit_event,
             provider_timeout_seconds=cfg.agent.codex.approval_timeout_seconds,
+            claude_timeout_seconds=cfg.agent.claude.approval_timeout_seconds,
         )
         # Guards command completion against turn results from reader threads.
         self._turn_lock = threading.Lock()
@@ -99,6 +100,7 @@ class AgentCore:
         self._reconcile_boot()
         if self.manager is not None:
             self.manager.reconcile_boot()
+        self.mirror_projects()
         self.heartbeat()
         logger.info("AgentCore running: host=%s", self.cfg.host.id)
 
@@ -186,6 +188,17 @@ class AgentCore:
             self.transport.mirror_approval_decided(
                 row["approval_id"], STATUS_TIMEOUT, str(row["decided_by"] or "")
             )
+
+    def mirror_projects(self) -> None:
+        """Queue the whitelist for the sheet's picker. It only changes on restart."""
+        rows = self.db.query(
+            "SELECT project_id, name FROM projects WHERE allowed = 1 AND host_id = ? "
+            "ORDER BY project_id",
+            (self.cfg.host.id,),
+        )
+        self.transport.mirror_projects(
+            [{"project_id": str(r["project_id"]), "name": str(r["name"] or "")} for r in rows]
+        )
 
     # --- command loop ----------------------------------------------------------
 
@@ -411,6 +424,8 @@ class AgentCore:
             )
             self.approvals.audit(row["approval_id"], f"[approval] {row['approval_id']} -> TIMEOUT")
             if row["provider_approval_id"] and self.manager is not None:
+                # "system" lines never reach the sheet: say it where the user reads.
+                self.emit_event(row["session_id"], "reply", "[hết hạn duyệt] đã tự từ chối")
                 # Unanswered mid-turn request: decline so the turn can go on.
                 try:
                     self.manager.approve(row["session_id"], row["provider_approval_id"], "deny")
@@ -516,7 +531,8 @@ class AgentCore:
             self.reply(
                 row,
                 "Lệnh: /new <dự án> <claude|codex> [tên] · /open <số> · /status · /stop · "
-                "/end · /resume · /mode <chế độ> · /ok · /no · /projects",
+                "/end · /resume · /mode <chế độ> · /clear · /compact · /context · "
+                "/model [tên] · /ok · /no · /projects",
             )
             return
 
@@ -556,7 +572,8 @@ class AgentCore:
             self.reply(
                 row,
                 f"{info['title'] or session_id[:8]} · {info['project_id']} · {info['provider']} · "
-                f"{info['status']} · chế độ {info['mode'] or 'mặc định'}",
+                f"{info['status']} · chế độ {info['mode'] or 'mặc định'}"
+                + manager.usage(session_id),
             )
         elif name == "/stop":
             manager.interrupt(session_id)
@@ -571,27 +588,32 @@ class AgentCore:
             mode = str(payload.get("mode", ""))
             manager.set_mode(session_id, mode)
             self.reply(row, f"Đã đổi chế độ: {mode}")
+        elif name == "/clear":
+            manager.clear(session_id)
+            self.reply(row, "Đã xóa ngữ cảnh, bắt đầu hội thoại mới")
+        elif name in ("/compact", "/context", "/model"):
+            # A turn of its own: the provider's answer lands on this command.
+            text = " ".join([name, *[str(a) for a in payload.get("args") or []]])
+            manager.send_prompt(session_id, text, ref=row["command_id"])
         elif name in ("/ok", "/no"):
             action = "APPROVE" if name == "/ok" else "DENY"
-            self._handle_approval_decision(
-                action, {"approval_id": self._pending_approval_id(session_id)}
-            )
+            approval_id = str(payload.get("approval_id") or "")
+            self._check_approval(session_id, approval_id)
+            self._handle_approval_decision(action, {"approval_id": approval_id})
             self.reply(row, "Đã đồng ý" if name == "/ok" else "Đã từ chối")
         else:
             raise SessionError(f"Lệnh không hỗ trợ: {name}")
         self.resume_pending_approvals()
 
-    def _pending_approval_id(self, session_id: str) -> str:
-        row = self.db.one(
-            """SELECT approval_id FROM approvals
-               WHERE host_id = ? AND status = 'PENDING'
-                 AND (session_id = ? OR session_id = '')
-               ORDER BY created_at DESC LIMIT 1""",
-            (self.cfg.host.id, session_id),
-        )
-        if row is None:
-            raise SessionError("Không có hành động nào đang chờ duyệt")
-        return str(row["approval_id"])
+    def _check_approval(self, session_id: str, approval_id: str) -> None:
+        """/ok and /no answer the request machine B was shown, and no other."""
+        row = self.approvals.get(approval_id)
+        if (
+            row is None
+            or row["status"] != STATUS_PENDING
+            or row["session_id"] not in (session_id, "")
+        ):
+            raise SessionError("Yêu cầu đã hết hiệu lực — xem lại dòng 3 rồi gõ lại")
 
     def record_provider_approval(self, session_id: str, provider: str, event: Any) -> None:
         """B5/S4-2: a provider mid-turn approval request gets an approvals row.
@@ -608,6 +630,13 @@ class AgentCore:
         row = self.approvals.get(approval_id)
         if row is not None:
             self.transport.mirror_approval_new(dict(row))
+
+    def void_provider_approvals(self, session_id: str, provider_approval_id: str = "") -> None:
+        """Close requests nobody can answer any more, so the sheet stops asking."""
+        for row in self.approvals.pending_provider(session_id, provider_approval_id):
+            final = self.approvals.decide(row["approval_id"], "DENIED", decided_by="agent")
+            if final is not None:
+                self.transport.mirror_approval_decided(row["approval_id"], final, "agent")
 
     def _handle_create_session(
         self, manager: SessionManager, payload: dict[str, Any], row: sqlite3.Row | None = None
@@ -655,16 +684,17 @@ class AgentCore:
         # 1. Provider-level (mid-turn) approval: answer the provider directly.
         manager = self.manager
         if manager is not None and provider_approval and sess_id:
+            # Record first: once answered, the turn may end on the reader thread
+            # and would void a row that still looks PENDING.
+            final = self.approvals.decide(approval_id, decision, decided_by=decided_by)
+            if final is None:
+                raise SessionError(f"Approval {approval_id} not pending — cannot {action.lower()}")
+            self.approvals.audit(
+                approval_id, f"[approval] {approval_id} -> {final} (provider, by {decided_by})"
+            )
+            self.transport.mirror_approval_decided(approval_id, final, decided_by)
             decision_word = "approve" if action == "APPROVE" else "deny"
             manager.approve(sess_id, provider_approval, decision_word)
-            # Record the decision on the row too, so the approvals table and
-            # the sheet agree on what happened (audit + UI).
-            final = self.approvals.decide(approval_id, decision, decided_by=decided_by)
-            self.approvals.audit(
-                approval_id,
-                f"[approval] {approval_id} -> {final or decision} (provider, by {decided_by})",
-            )
-            self.transport.mirror_approval_decided(approval_id, final or decision, decided_by)
             return
 
         # 2. Command-level approval: record the decision.
