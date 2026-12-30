@@ -40,6 +40,10 @@ CONTROL_NAMES = frozenset(
         "/mode",
         "/ok",
         "/no",
+        "/clear",
+        "/compact",
+        "/context",
+        "/model",
     }
 )
 
@@ -93,6 +97,7 @@ class AppsScriptTransport:
         self._pending_command_updates: list[dict[str, Any]] = []
         self._pending_sessions: dict[str, dict[str, Any]] = {}
         self._pending_approvals: list[dict[str, Any]] = []
+        self._pending_projects: list[dict[str, str]] | None = None
         # Turn results are mirrored from provider reader threads.
         self._lock = threading.Lock()
 
@@ -127,7 +132,10 @@ class AppsScriptTransport:
         content = str(row.get("content") or "")
         if row.get("prompt"):
             return "SEND_PROMPT", {"prompt": content}
-        return classify_typed(content)
+        action, payload = classify_typed(content)
+        if action == "CONTROL" and payload["name"] in ("/ok", "/no"):
+            payload["approval_id"] = str(row.get("approval_id") or "")
+        return action, payload
 
     def mark_claimed(self, ref: Any) -> None:
         if ref is None:
@@ -178,6 +186,10 @@ class AppsScriptTransport:
     def mirror_session(self, session_id: str, row: dict[str, Any]) -> None:
         with self._lock:
             self._pending_sessions[session_id] = dict(row)
+
+    def mirror_projects(self, projects: list[dict[str, str]]) -> None:
+        with self._lock:
+            self._pending_projects = list(projects)
 
     def mirror_approval_new(self, row: dict[str, Any]) -> None:
         approval_id = str(row.get("approval_id") or "")
@@ -230,16 +242,19 @@ class AppsScriptTransport:
             command_updates = self._pending_command_updates
             sessions = self._pending_sessions
             approvals = self._pending_approvals
+            projects = self._pending_projects
+            self._pending_projects = None
             self._pending_command_updates = []
             self._pending_sessions = {}
             self._pending_approvals = []
-        if not (command_updates or sessions or approvals):
+        if not (command_updates or sessions or approvals) and projects is None:
             return
         try:
             self.client.sync(
                 command_updates=command_updates,
                 sessions=list(sessions.values()),
                 approvals=approvals,
+                projects=projects,
             )
         except Exception as exc:
             # Put everything back, older entries first, for the next flush.
@@ -247,4 +262,6 @@ class AppsScriptTransport:
                 self._pending_command_updates = command_updates + self._pending_command_updates
                 self._pending_sessions = {**sessions, **self._pending_sessions}
                 self._pending_approvals = approvals + self._pending_approvals
+                if self._pending_projects is None:
+                    self._pending_projects = projects
             logger.warning("Mirror flush failed (%s); will retry", exc)

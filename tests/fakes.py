@@ -68,6 +68,9 @@ class FakeTransport:
     def mirror_approval_decided(self, approval_id: str, status: str, decided_by: str) -> None:
         pass
 
+    def mirror_projects(self, projects: list[dict[str, str]]) -> None:
+        pass
+
     def flush_pending(self) -> None:
         pass
 
