@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 from remote_ai_cli.agent_core import AgentCore
+from remote_ai_cli.approval_manager import STATUS_APPROVED, STATUS_RESPONSE_UNCONFIRMED
 from remote_ai_cli.apps_script_client import AppsScriptClient, AppsScriptError
 from remote_ai_cli.config import AgentConfig, AppConfig
 from remote_ai_cli.db import Database
@@ -261,26 +262,29 @@ def test_long_reply_is_split_and_formula_stays_text(env: Env) -> None:
 def test_provider_approval_is_visible_and_answerable(env: Env) -> None:
     env.type("/new proj-a claude", "xoa file")
     env.tick()
-    sid = env.session_id()
-    env.claude.handles[sid].status = ProviderStatus.PENDING_APPROVAL
-    env.claude.emit(sid, ProviderEvent(kind="approval_request", text="rm a.txt", approval_id="7"))
+    approval_id = waiting(env, "7", "rm a.txt")
     env.tick()
     assert "rm a.txt" in env.row("xoa file")[REPLY]
     assert env.view()["sessions"][0][3] == "chờ duyệt"
 
-    hint = "nhập /ok hoặc /no vào F2"
-    assert hint in env.view()["hint"] and "rm a.txt" in env.view()["hint"]
+    confirmation = f"/ok {approval_id}"
+    assert approval_id in env.view()["hint"] and "rm a.txt" in env.view()["hint"]
+    assert confirmation in env.view()["hintNote"]
     env.type("/new proj-a claude other")
     env.tick()
-    assert env.view()["hint"] == ""
+    assert env.view()["hint"] == env.view()["hintNote"] == ""
+    env.type(confirmation)
+    env.tick()
+    assert "thuộc session khác" in env.row(confirmation)[REPLY]
+    assert answered(env) == []
     env.type("/open 1")
-    assert hint in env.view()["hint"]
+    assert confirmation in env.view()["hintNote"]
 
-    env.type("/ok")
+    env.type(confirmation)
     env.tick()
     assert ("approval", "7", "True") in env.claude.calls
-    assert env.row("/ok")[STATUS] == "xong"
-    assert env.view()["hint"] == ""
+    assert env.row(confirmation)[STATUS] == "xong"
+    assert env.view()["hint"] == env.view()["hintNote"] == ""
 
 
 def test_approve_actions_gate_typed_commands(tmp_path: Path, bridge: Bridge) -> None:
@@ -289,7 +293,9 @@ def test_approve_actions_gate_typed_commands(tmp_path: Path, bridge: Bridge) -> 
     env.tick()
     assert "chờ duyệt" in env.row("/end")[REPLY]
     assert not [c for c in env.claude.calls if c[0] == "close"]
-    env.type("/ok")
+    approval = env.db.one("SELECT approval_id FROM approvals WHERE status = 'PENDING'")
+    assert approval is not None
+    env.type(f"/ok {approval['approval_id']}")
     env.tick()
     env.tick()
     assert [c for c in env.claude.calls if c[0] == "close"]
@@ -557,39 +563,85 @@ def test_history_keeps_nine_and_says_what_is_hidden(env: Env, extra: int, hidden
 # --- approvals shown on the sheet, tool lines, CLI commands ----------------------
 
 
-def waiting(env: Env, approval_id: str, text: str) -> None:
+def waiting(env: Env, provider_request_id: str, text: str) -> str:
     sid = env.session_id()
     env.claude.handles[sid].status = ProviderStatus.PENDING_APPROVAL
-    request = ProviderEvent(kind="approval_request", text=text, approval_id=approval_id)
+    request = ProviderEvent(kind="approval_request", text=text, approval_id=provider_request_id)
     env.claude.emit(sid, request)
+    row = env.db.one(
+        "SELECT approval_id FROM approvals WHERE session_id = ? AND provider_approval_id = ?",
+        (sid, provider_request_id),
+    )
+    assert row is not None
+    return str(row["approval_id"])
 
 
 def answered(env: Env) -> list[str]:
     return [c[1] for c in env.claude.calls if c[0] == "approval"]
 
 
-def test_ok_cannot_approve_an_unseen_request(env: Env) -> None:
+def test_bare_confirmation_cannot_approve_request(env: Env) -> None:
     env.type("/new proj-a claude", "viec")
     env.tick()
-    env.type("/ok")  # typed before anything was asked
-    waiting(env, "r1", "Bash: rm -rf build")
+    waiting(env, "r1", "Read: a.txt")
+    env.tick()
+    env.type("/ok")
     env.tick()
     assert answered(env) == []
     assert env.row("/ok")[STATUS] == "lỗi"
+
+
+def test_approval_id_must_come_from_the_edit_event(env: Env) -> None:
+    env.type("/new proj-a claude", "viec")
+    env.tick()
+    approval_id = waiting(env, "r1", "Read: a.txt")
+    env.tick()
+    confirmation = f"/ok {approval_id}"
+    env.bridge.call("type", text=confirmation, omitEventValue=True)
+    env.tick()
+    assert answered(env) == []
+    assert env.row(confirmation)[STATUS] == "lỗi"
 
 
 def test_ok_follows_the_request_that_was_shown(env: Env) -> None:
     env.manager.on_approvals_void = env.core.void_provider_approvals
     env.type("/new proj-a claude", "viec")
     env.tick()
-    waiting(env, "r1", "Bash: first")
+    first_id = waiting(env, "r1", "Bash: first")
     waiting(env, "r2", "Bash: second")
     env.tick()
-    env.type("/ok")  # the sheet shows r1 ...
+    confirmation = f"/ok {first_id}"
+    env.type(confirmation)  # the sheet queues r1 ...
     env.claude.emit(env.session_id(), ProviderEvent("approval_cancelled", "", approval_id="r1"))
     env.tick()  # ... which is gone by the time machine A reads the line
     assert answered(env) == []
-    assert "hết hiệu lực" in env.row("/ok")[REPLY]
+    assert "hết hiệu lực" in env.row(confirmation)[REPLY]
+
+
+def test_delayed_edit_cannot_confirm_the_next_request(env: Env) -> None:
+    env.manager.on_approvals_void = env.core.void_provider_approvals
+    env.type("/new proj-a claude", "viec")
+    env.tick()
+    first_id = waiting(env, "r1", "Read: first.txt")
+    second_id = waiting(env, "r2", "Read: second.txt")
+    env.tick()
+    confirmation = f"/ok {first_id}"
+    assert confirmation in env.view()["hintNote"]
+
+    env.claude.emit(env.session_id(), ProviderEvent("approval_cancelled", "", approval_id="r1"))
+    env.tick()  # the Sheet renders r2 before the input event for r1 is delivered
+    assert second_id in env.view()["hintNote"] and first_id not in env.view()["hintNote"]
+    env.type(confirmation)
+    env.tick()
+    assert answered(env) == []
+    assert env.row(confirmation)[STATUS] == "lỗi"
+
+    rejection = f"/no {second_id} fixture reason"
+    env.type(rejection)
+    env.tick()
+    assert ("approval", "r2", "False") in env.claude.calls
+    assert env.row(rejection)[STATUS] == "xong"
+    assert env.view()["hintNote"] == ""
 
 
 @pytest.mark.parametrize("request_text", ["Bash: echo hi\nrm -rf x", "Bash: " + "a" * 200])
@@ -599,6 +651,45 @@ def test_hint_says_when_it_is_cut(env: Env, request_text: str) -> None:
     waiting(env, "r1", request_text)
     env.tick()
     assert "CÒN NỮA" in env.view()["hint"]
+    assert request_text in env.view()["hintNote"]
+
+
+def test_pending_request_details_remain_after_prompt_leaves_history(env: Env) -> None:
+    env.type("/new proj-a claude", "viec")
+    env.tick()
+    request_text = "Read: first.txt\nRead: second.txt"
+    approval_id = waiting(env, "r1", request_text)
+    env.tick()
+    env.type(*(f"queued {index}" for index in range(9)))
+    assert "viec" not in history_text(env)
+    assert request_text in env.view()["hintNote"]
+    assert f"/ok {approval_id}" in env.view()["hintNote"]
+
+
+@pytest.mark.parametrize("decision", [STATUS_APPROVED, STATUS_RESPONSE_UNCONFIRMED])
+def test_restart_restores_a_final_decision_the_sheet_missed(env: Env, decision: str) -> None:
+    env.type("/new proj-a claude", "viec")
+    env.tick()
+    approval_id = waiting(env, "r1", "Read: fixture.txt")
+    env.tick()
+    assert approval_id in env.view()["hintNote"]
+
+    # A crash after the local commit loses the unsent mirror and the provider.
+    assert env.core.approvals.begin_decision(approval_id, STATUS_APPROVED) is not None
+    assert env.core.approvals.finish_response(approval_id, decision, "user") == decision
+    restarted_transport = AppsScriptTransport(env.client, "h1")
+    restarted = AgentCore(env.core.cfg, restarted_transport, env.db)
+    restarted._reconcile_boot()
+
+    env.client.offline = True
+    restarted.poll_once()
+    assert approval_id in env.view()["hintNote"]
+    env.client.offline = False
+    restarted.poll_once()
+
+    assert env.view()["hintNote"] == ""
+    assert restarted.approvals.get(approval_id)["status"] == decision
+    assert answered(env) == []
 
 
 def test_prompt_while_waiting_keeps_waiting_status(env: Env) -> None:

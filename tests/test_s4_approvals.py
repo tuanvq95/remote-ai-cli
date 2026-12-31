@@ -12,9 +12,16 @@ from typing import Any
 
 import pytest
 
-from fakes import FakeTransport
+from fakes import FakeTransport, remote_cmd
 from remote_ai_cli.agent_core import AgentCore
-from remote_ai_cli.approval_manager import STATUS_APPROVED, STATUS_DENIED, STATUS_PENDING
+from remote_ai_cli.approval_manager import (
+    STATUS_APPROVED,
+    STATUS_DENIED,
+    STATUS_PENDING,
+    STATUS_RESPONDING,
+    STATUS_RESPONSE_UNCONFIRMED,
+    STATUS_TIMEOUT,
+)
 from remote_ai_cli.config import (
     AgentConfig,
     AppConfig,
@@ -28,6 +35,7 @@ from remote_ai_cli.providers.base import (
     ProviderSession,
     ProviderStatus,
 )
+from remote_ai_cli.repositories import STATUS_FAILED
 from remote_ai_cli.session_manager import (
     SessionError,
     SessionManager,
@@ -84,7 +92,7 @@ class RecordingProvider:
         )
 
 
-def make_env(tmp_path: Path):
+def make_env(tmp_path: Path, provider_name: str = "codex"):
     cfg = AppConfig(
         host=HostConfig(id="h1", name="t"),
         polling=PollingConfig(),
@@ -101,8 +109,9 @@ def make_env(tmp_path: Path):
     events: list[tuple[str, str, str]] = []
     core._sink = lambda sid, stream, text: events.append((sid, stream, text))
     provider = RecordingProvider()
+    provider.name = provider_name
     core.manager = SessionManager(
-        cfg=cfg, db=db, providers={"codex": provider}, on_event=core.emit_event
+        cfg=cfg, db=db, providers={provider_name: provider}, on_event=core.emit_event
     )
     attach_approval_recorder(core.manager, core.record_provider_approval)
     return core, db, provider, events
@@ -189,6 +198,7 @@ def test_unanswerable_request_is_closed(tmp_path: Path, how: str) -> None:
     core.manager.on_approvals_void = core.void_provider_approvals
     sid = core.manager.create("proj-a", "codex")
     provider.emit_approval(sid, "rpc-9", "rm x")
+    approval_id = db.one("SELECT approval_id FROM approvals")["approval_id"]
 
     handle = provider.handles[sid]
     if how == "turn_end":
@@ -199,7 +209,13 @@ def test_unanswerable_request_is_closed(tmp_path: Path, how: str) -> None:
     else:
         core.manager.terminate(sid)
 
+    core.transport.commands.append(
+        remote_cmd("APPROVE", {"approval_id": approval_id}, session_id=sid)
+    )
+
+    assert core.poll_once() == 0
     assert db.one("SELECT status FROM approvals")["status"] == STATUS_DENIED
+    assert not any(c[0] == "resolve" for c in provider.calls)
 
 
 def test_claude_requests_use_their_own_timeout(tmp_path: Path) -> None:
@@ -210,6 +226,130 @@ def test_claude_requests_use_their_own_timeout(tmp_path: Path) -> None:
     db.execute("UPDATE approvals SET created_at = ?", (old,))
     # codex: 300 s, claude: 600 s
     assert [r["provider_approval_id"] for r in core.approvals.expire_timeouts()] == ["x1"]
+
+
+@pytest.mark.parametrize(
+    ("provider_name", "action", "timeout"),
+    [("claude", "CONTROL", 600), ("codex", "APPROVE", 300)],
+)
+def test_decision_at_deadline_denies_without_waiting_for_sweep(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    provider_name: str,
+    action: str,
+    timeout: int,
+) -> None:
+    core, db, provider, _events = make_env(tmp_path, provider_name)
+    sid = core.manager.create("proj-a", provider_name)
+    provider.emit_approval(sid, "req-1", "Read project README")
+    approval_id = db.one("SELECT approval_id FROM approvals")["approval_id"]
+    deadline = datetime(2026, 1, 1, tzinfo=UTC)
+    created_at = (deadline - timedelta(seconds=timeout)).isoformat()
+    db.execute("UPDATE approvals SET created_at = ?", (created_at,))
+    monkeypatch.setattr("remote_ai_cli.approval_manager.time.time", lambda: deadline.timestamp())
+    core.transport.commands.append(
+        remote_cmd(action, {"name": "/ok", "approval_id": approval_id}, session_id=sid)
+    )
+
+    assert core.poll_once() == 0
+    assert core.approvals.get(approval_id)["status"] == STATUS_TIMEOUT
+    assert core.transport.finished[-1][1] == STATUS_FAILED
+    assert ("resolve", sid, "req-1", True) not in provider.calls
+    core.expire_approvals()
+    assert provider.calls.count(("resolve", sid, "req-1", False)) == 1
+
+
+def test_failed_provider_write_never_publishes_final_decision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    core, db, provider, events = make_env(tmp_path)
+    sid = core.manager.create("proj-a", "codex")
+    provider.emit_approval(sid, "req-1", "Read project README")
+    approval_id = db.one("SELECT approval_id FROM approvals")["approval_id"]
+    mirrors: list[tuple[str, str, str]] = []
+    attempts: list[str] = []
+
+    def fail_write(session: ProviderSession, request_id: str, approve: bool) -> None:
+        assert session.session_id == sid and approve
+        assert core.approvals.get(approval_id)["status"] == STATUS_RESPONDING
+        assert mirrors == []
+        attempts.append(request_id)
+        raise BrokenPipeError("simulated writer failure")
+
+    monkeypatch.setattr(provider, "resolve_approval", fail_write)
+    monkeypatch.setattr(
+        core.transport, "mirror_approval_decided", lambda *item: mirrors.append(item)
+    )
+    core.transport.commands.extend(
+        remote_cmd("APPROVE", {"approval_id": approval_id}, command_id=name, session_id=sid)
+        for name in ("first-decision", "second-decision")
+    )
+
+    assert core.poll_once() == 0
+    assert attempts == ["req-1"]
+    assert core.approvals.get(approval_id)["status"] == STATUS_RESPONSE_UNCONFIRMED
+    assert mirrors == [(approval_id, STATUS_RESPONSE_UNCONFIRMED, "")]
+    assert all("-> APPROVED" not in message for _, _, message in events)
+    assert [status for _, status, _ in core.transport.finished] == [STATUS_FAILED] * 2
+
+
+def test_turn_result_during_write_does_not_void_reserved_decision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    core, db, provider, _events = make_env(tmp_path)
+    core.manager.on_approvals_void = core.void_provider_approvals
+    sid = core.manager.create("proj-a", "codex")
+    provider.emit_approval(sid, "req-1", "Read project README")
+    approval_id = db.one("SELECT approval_id FROM approvals")["approval_id"]
+
+    def finish_turn(session: ProviderSession, request_id: str, approve: bool) -> None:
+        assert request_id == "req-1" and approve
+        session.status = ProviderStatus.IDLE
+        provider.callbacks[sid](session, ProviderEvent(kind="result", text="", is_result=True))
+        assert core.approvals.get(approval_id)["status"] == STATUS_RESPONDING
+
+    monkeypatch.setattr(provider, "resolve_approval", finish_turn)
+    core.transport.commands.append(
+        remote_cmd("CONTROL", {"name": "/ok", "approval_id": approval_id}, session_id=sid)
+    )
+
+    assert core.poll_once() == 1
+    assert core.approvals.get(approval_id)["status"] == STATUS_APPROVED
+    assert core.manager.sessions.get(sid)["status"] == "IDLE"
+
+
+def test_boot_does_not_replay_unfinished_provider_response(tmp_path: Path) -> None:
+    core, db, provider, _events = make_env(tmp_path)
+    sid = core.manager.create("proj-a", "codex")
+    provider.emit_approval(sid, "req-1", "Read project README")
+    approval_id = db.one("SELECT approval_id FROM approvals")["approval_id"]
+    reserved = core.approvals.begin_decision(approval_id, STATUS_APPROVED)
+    assert reserved["status"] == STATUS_RESPONDING
+
+    core._reconcile_boot()
+    core.transport.commands.append(
+        remote_cmd("APPROVE", {"approval_id": approval_id}, session_id=sid)
+    )
+
+    assert core.poll_once() == 0
+    assert core.approvals.get(approval_id)["status"] == STATUS_RESPONSE_UNCONFIRMED
+    assert not any(c[0] == "resolve" for c in provider.calls)
+
+
+def test_deciding_orphaned_request_does_not_resume_provider(tmp_path: Path) -> None:
+    core, db, provider, _events = make_env(tmp_path)
+    sid = core.manager.create("proj-a", "codex")
+    provider.emit_approval(sid, "req-1", "Read project README")
+    approval_id = db.one("SELECT approval_id FROM approvals")["approval_id"]
+    core.manager._handles.pop(sid)
+    core.manager.sessions.set_status(sid, "ERROR")
+    core.transport.commands.append(
+        remote_cmd("APPROVE", {"approval_id": approval_id}, session_id=sid)
+    )
+
+    assert core.poll_once() == 0
+    assert core.approvals.get(approval_id)["status"] == STATUS_RESPONSE_UNCONFIRMED
+    assert provider.calls == [("start", sid)]
 
 
 def test_claude_noop_approval_still_records(tmp_path: Path) -> None:

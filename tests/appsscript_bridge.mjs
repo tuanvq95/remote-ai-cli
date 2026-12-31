@@ -13,6 +13,7 @@ const src = join(dirname(fileURLToPath(import.meta.url)), '..', 'appsscript');
 function makeSheet(name) {
   const cells = [];
   const rules = new Map();
+  const notes = new Map();
   let maxRows = 100;
   const read = (r, c) => (cells[r - 1] && cells[r - 1][c - 1]) ?? '';
   const write = (r, c, v) => {
@@ -39,9 +40,16 @@ function makeSheet(name) {
       getNumRows: () => nr,
       getSheet: () => sheet,
       getValue: () => read(row, col),
+      getNote: () => notes.get(`${row},${col}`) ?? '',
       getValues: () =>
         Array.from({ length: nr }, (_, i) => Array.from({ length: nc }, (_, j) => read(row + i, col + j))),
       setValue: (v) => (write(row, col, v), self),
+      setNote: (note) => {
+        const cell = `${row},${col}`;
+        if (note === null) notes.delete(cell);
+        else notes.set(cell, note);
+        return self;
+      },
       setValues: (values) => {
         values.forEach((line, i) => line.forEach((v, j) => write(row + i, col + j, v)));
         return self;
@@ -133,16 +141,16 @@ ctx.setupRai();
 // Web App requests have no active spreadsheet. Sheet edits carry their source.
 activeSpreadsheet = null;
 const ui = () => sheets['Điều khiển'];
-const edit = (row, column, value) => {
+const edit = (row, column, value, omitEventValue = false) => {
   const range = ui().getRange(row, column);
   range.setValue("'" + value); // the input box is formatted as plain text
-  ctx.onEdit({ range, value, source: spreadsheet });
+  ctx.onEdit({ range, value: omitEventValue ? undefined : value, source: spreadsheet });
 };
 
 const handlers = {
-  type: ({ text, repeat }) => {
+  type: ({ text, repeat, omitEventValue }) => {
     if (!repeat) delete props.last_input; // the user waited before typing again
-    edit(2, 6, text);
+    edit(2, 6, text, omitEventValue);
   },
   note: ({ row, value }) => edit(row, 9, value),
   pick: ({ row, value }) => edit(row, 2, value),
@@ -162,6 +170,7 @@ const handlers = {
       ui().getRange(5, col, last - 4, width).getValues().filter((l) => l.some((v) => v !== ''));
     return {
       hint: ui().getRange(3, 6).getValue(),
+      hintNote: ui().getRange(3, 6).getNote(),
       project: ui().getRange(1, 2).getValue(),
       session: ui().getRange(2, 2).getValue(),
       projectChoices: ui().choices(1, 2),

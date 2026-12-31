@@ -35,7 +35,9 @@ Dò theo triệu chứng → nguyên nhân → cách sửa. Bắt đầu từ
 
 | Triệu chứng | Nguyên nhân | Sửa |
 |---|---|---|
-| `/ok` báo "không có hành động nào đang chờ duyệt" | Approval đã hết hạn (TIMEOUT) hoặc đã quyết | Gửi prompt lại; tăng `agent.approval_timeout_seconds` nếu cần |
+| `/ok <mã>` hoặc `/no <mã>` báo yêu cầu hết hiệu lực | Mã thuộc yêu cầu đã hết hạn, đã xử lý hoặc thuộc session khác | Kiểm tra session đang mở và mã ở dòng 3. Gửi lại prompt nếu cần tạo yêu cầu mới |
+| `Không xác nhận được CLI đã nhận quyết định duyệt` | Không rõ quyết định đã tới lượt chạy trên CLI hay chưa | Kiểm tra trạng thái lượt chạy và kết quả của thao tác trước khi thử lại |
+| Lệnh xác nhận báo lỗi ngay sau nâng cấp | Apps Script và agent đang chạy khác phiên bản | Áp dụng [quy trình nâng cấp cùng phiên bản](appsscript-deploy.md#nâng-cấp-bản-đã-deploy) |
 | Approval giữa turn không hiện | `approval_policy: never` | Set `on-request` trong `config.yaml` (codex) |
 | Lệnh `/...` báo lỗi | Lệnh không tồn tại | `/help` để xem danh sách |
 

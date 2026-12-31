@@ -31,10 +31,11 @@ Khi kiểm thử chuyển từ bản cũ, dùng bản sao có thể khôi phục
 
 ### Nâng cấp bản đã deploy
 
-1. Thay nội dung **cả bảy file** `.js` trong Apps Script editor rồi lưu.
-2. Chạy `setupRai` trong editor. Lịch sử, ghi chú và lệnh mẫu được giữ; bố cục được dựng lại (lệnh mẫu chuyển lên dòng 5).
-3. **Deploy → Manage deployments → Edit → New version → Deploy**.
-4. Khởi động lại agent ở máy A để gửi danh sách dự án cho dropdown.
+1. Hoàn tất hoặc ngắt các lượt đang chạy. Dừng agent máy A. Nếu dùng Task Scheduler, chạy `scripts\stop-agent.ps1` và chỉ khởi động lại ở bước 5.
+2. Thay nội dung **cả bảy file** `.js` trong Apps Script editor bằng mã của phiên bản mới, rồi lưu.
+3. Chạy `setupRai` trong editor. Lịch sử, ghi chú và lệnh mẫu được giữ. Bố cục được dựng lại và bảng lệnh mẫu chuyển lên dòng 5.
+4. Chọn **Deploy → Manage deployments → Edit → New version → Deploy**.
+5. Cập nhật agent máy A lên cùng phiên bản rồi khởi động. Nếu dùng `scripts\upgrade.ps1`, chạy ở bước này vì script tự khởi động agent. Kiểm tra heartbeat và thử một yêu cầu duyệt trên Sheet kiểm thử. Dòng 3 phải hiện mã yêu cầu để nhập `/ok <mã>` hoặc `/no <mã>` vào `F2`. Yêu cầu còn dở từ trước khi agent khởi động lại sẽ hết hiệu lực. Gửi lại prompt nếu cần tạo yêu cầu mới.
 
 ## 3. Deploy Web App
 
