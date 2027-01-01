@@ -1,6 +1,6 @@
 # Sprint Plan – Remote AI Controller (cá nhân)
 
-**Chốt ngày:** 2026-12-29 · **Bổ sung:** 2026-12-30 (S7, S8)
+**Chốt ngày:** 2026-12-29 · **Bổ sung:** 2026-12-30 (S7, S8), 2027-01-01 (S9–S13)
 **Nguồn:** [main.md](../main.md) v3.1
 
 ## Tổng quan
@@ -16,6 +16,11 @@
 | S6 | Sửa lỗi sau review | S5 | Giao thức và giao diện khớp nhau |
 | S7 | Dropdown, cố định 4 dòng, đổi session | S6, S2 đã deploy | Chuyển dự án/session bằng dropdown |
 | S8 | Tương đương hành vi CLI | S0-4, S3, S4 | Thấy hành động và duyệt như CLI |
+| S9 | Cổng cho All-in-One | S8 | Gửi lệnh, đọc trả lời bằng script thử trên Sheet thật |
+| S10 | Cài đặt và nền của tab Claude | — (song song S9) | Thông báo theo từng web, báo kết nối được |
+| S11 | Chat trong All-in-One | S9, S10 | **Bản dùng được đầu tiên của tab Claude** |
+| S12 | Điều khiển đủ | S11 | Một ngày làm việc không mở Sheet |
+| S13 | Gỡ giao diện ô | S12 dùng ổn một tuần | Sheet chỉ còn dữ liệu, ít request hơn |
 
 Sprint chỉ đóng khi đạt Exit. Test pass mà chưa chạy thật không tính là xong (với S2 trở đi).
 
@@ -166,6 +171,44 @@ Kết quả đối chiếu 2026-12-30, **chỉ đọc code, chưa chạy CLI th�
   - Chưa thử trên Google Sheet thật
 
 **Exit:** các dòng "bắt buộc" ở main.md §8 đạt trên CLI thật.
+
+## S9–S13 – Điều khiển từ All-in-One Messenger
+
+Thiết kế: [design-aio-chat.md](../design-aio-chat.md). Task chi tiết: [PLAN_S9_S13.md](PLAN_S9_S13.md) (repo này) và `docs/plans/2027-01-01-claude-tab.md` (repo All_Messenger).
+
+**S9 – Cổng cho máy B** (remote-ai-cli)
+- [ ] S9-1 Mã riêng cho máy B
+- [ ] S9-2 `view`: đọc hội thoại theo phần thay đổi
+- [ ] S9-3 `submit`: gửi lệnh, chống trùng, duyệt đúng yêu cầu
+- [ ] S9-4 Lệnh không treo sau khi máy A khởi động lại
+- [ ] S9-5 Hướng dẫn deploy và script gửi thử
+- [ ] S9-6 Chạy thật *(cần bạn)*
+
+**S10 – Cài đặt và nền của tab** (All_Messenger)
+- [ ] S10-1 Nút thông báo theo từng web, mặc định tắt
+- [ ] S10-2 Chỉ chèn script thông báo khi được bật
+- [ ] S10-3 Cấu hình và kết nối Web App
+- [ ] S10-4 Tab Claude, đổi tên và logo, kiểm tra kết nối
+
+**S11 – Chat** (All_Messenger)
+- [ ] S11-1 Chỉ hỏi Sheet khi có việc đang chờ
+- [ ] S11-2 Trạng thái và hiển thị an toàn
+- [ ] S11-3 Giao diện chat, sáng/tối
+- [ ] S11-4 Chạy thật *(cần bạn)*
+
+**S12 – Điều khiển đủ** (All_Messenger)
+- [ ] S12-1 Duyệt và dừng
+- [ ] S12-2 Lệnh `/`, model, chế độ
+- [ ] S12-3 Thông báo khi không xem tab
+- [ ] S12-4 Chạy thật, tài liệu *(cần bạn)*
+
+**S13 – Gỡ giao diện ô** (remote-ai-cli)
+- [ ] S13-1 Gộp tín hiệu "còn sống" vào request hỏi lệnh
+- [ ] S13-2 Chuyển lệnh mẫu sang trang riêng
+- [ ] S13-3 Gỡ giao diện ô
+- [ ] S13-4 Tài liệu và nghiệm thu *(cần bạn)*
+
+Các mục S7, S8 còn lại về bố cục ô không cần làm nữa. S8-2 và S8-5 (thử duyệt và CLI thật) được kiểm trong S9-6 và S12-4.
 
 ## Đã chốt (2026-12-30)
 
