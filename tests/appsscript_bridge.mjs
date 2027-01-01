@@ -18,6 +18,7 @@ function makeSheet(name) {
   const write = (r, c, v) => {
     if (r > maxRows) throw new Error('row out of range');
     // Like Sheets: a leading ' means plain text, anything else may be converted.
+    if (name === '_data') unflushed = true;
     let stored = v;
     if (typeof v === 'string') {
       if (v.startsWith("'")) stored = v.slice(1);
@@ -87,6 +88,8 @@ const sheets = {};
 const props = {};
 const spreadsheetId = 'fixture-spreadsheet';
 let uuid = 0;
+let opened = 0;
+let unflushed = false; // _data cells written but maybe not visible to the next request
 const spreadsheet = {
   getId: () => spreadsheetId,
   getSheetByName: (n) => sheets[n] ?? null,
@@ -109,7 +112,9 @@ const ctx = vm.createContext({
       };
       return builder;
     },
+    flush: () => (unflushed = false),
     openById: (id) => {
+      opened += 1;
       if (id !== spreadsheetId) throw new Error('unknown spreadsheet ID');
       return spreadsheet;
     },
@@ -117,7 +122,12 @@ const ctx = vm.createContext({
   PropertiesService: {
     getScriptProperties: () => ({
       getProperty: (k) => props[k] ?? null,
-      setProperty: (k, v) => (props[k] = v),
+      getProperties: () => ({ ...props }),
+      setProperty: (k, v) => {
+        // A reader that sees the new number must also find the new rows.
+        if (k === 'rev' && unflushed) throw new Error('rev published before the sheet');
+        props[k] = String(v);
+      },
     }),
   },
   LockService: { getScriptLock: () => ({ waitLock: () => {}, releaseLock: () => {} }) },
@@ -126,7 +136,7 @@ const ctx = vm.createContext({
     MimeType: { JSON: 'json' },
   },
 });
-for (const file of ['Config', 'DataStore', 'Commands', 'OnEdit', 'Views', 'WebAppApi', 'Setup']) {
+for (const file of ['Config', 'DataStore', 'Commands', 'OnEdit', 'Views', 'WebAppApi', 'ClientApi', 'Setup']) {
   vm.runInContext(readFileSync(join(src, `${file}.js`), 'utf8'), ctx, { filename: `${file}.js` });
 }
 ctx.setupRai();
@@ -156,6 +166,18 @@ const handlers = {
   },
   post: ({ body }) =>
     JSON.parse(ctx.doPost({ postData: { contents: JSON.stringify({ ...body, token: props.AGENT_TOKEN }) } }).text),
+  client: ({ body }) =>
+    JSON.parse(ctx.doPost({ postData: { contents: JSON.stringify({ ...body, token: props.CLIENT_TOKEN }) } }).text),
+  property: ({ name }) => props[name] ?? '',
+  opened: () => opened,
+  data: () => sheets._data.getDataRange().getValues(),
+  // A sheet filled by the version that had no "rev" column.
+  forgetRev: () => {
+    const last = sheets._data.getLastRow();
+    sheets._data.getRange(1, 25, last, 1).clearContent();
+    delete props.rev;
+    unflushed = false;
+  },
   view: () => {
     const last = Math.max(5, ui().getLastRow());
     const block = (col, width) =>

@@ -6,6 +6,8 @@
  *   lock can never be released halfway through a request.
  * - Rows are addressed by row_id, never by row number.
  * - Every cell is escaped on write (formula-injection guard).
+ * - Every save takes the next number ("rev") and stamps it on the rows it wrote,
+ *   so machine B can ask for "what changed since" (ClientApi.js).
  */
 
 function getDataSheet(spreadsheet) {
@@ -49,6 +51,7 @@ function loadStore_(sheet) {
   return {
     rows: rows,
     dirty: false,
+    changed: new Set(),
     ofKind: function (kind) {
       return this.rows.filter(function (r) {
         return r.kind === kind;
@@ -68,6 +71,7 @@ function loadStore_(sheet) {
       });
       if (!row.row_id) row.row_id = simpleId('r');
       this.rows.push(row);
+      this.changed.add(row);
       this.dirty = true;
       return row;
     },
@@ -76,6 +80,7 @@ function loadStore_(sheet) {
         const value = cellToString_(fields[k]);
         if (row[k] !== value) {
           row[k] = value;
+          this.changed.add(row);
           this.dirty = true;
         }
       }, this);
@@ -103,6 +108,22 @@ function saveStore_(sheet, store) {
   sheet.getRange(1, 1, table.length, MAIN_HEADERS.length).setValues(table);
 }
 
+/** The number of the last save. A sheet never saved by this version counts as 1,
+ *  so a client that has read it once can already ask for changes only. */
+function toRev_(value) {
+  return Math.max(1, Math.floor(Number(value)) || 0);
+}
+
+/** Also above every number on the rows: Script Properties may have been reset. */
+function nextRev_(store) {
+  const last = PropertiesService.getScriptProperties().getProperty(REV_PROPERTY);
+  return (
+    store.rows.reduce(function (max, row) {
+      return Math.max(max, Number(row.rev) || 0);
+    }, toRev_(last)) + 1
+  );
+}
+
 /** Run fn(store) under the script lock and persist any change it made. */
 function withStore(spreadsheet, fn) {
   const lock = LockService.getScriptLock();
@@ -111,7 +132,16 @@ function withStore(spreadsheet, fn) {
     const sheet = getDataSheet(spreadsheet);
     const store = loadStore_(sheet);
     const result = fn(store);
-    if (store.dirty) saveStore_(sheet, store);
+    if (store.dirty) {
+      const rev = nextRev_(store);
+      store.changed.forEach(function (row) {
+        row.rev = String(rev);
+      });
+      saveStore_(sheet, store);
+      // Published last: whoever reads the new number must find the new rows.
+      SpreadsheetApp.flush();
+      PropertiesService.getScriptProperties().setProperty(REV_PROPERTY, String(rev));
+    }
     return result;
   } finally {
     lock.releaseLock();

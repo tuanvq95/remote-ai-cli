@@ -8,6 +8,7 @@
 
 const DATA_SHEET = '_data'; // hidden: single source of truth for the UI
 const SPREADSHEET_ID_PROPERTY = 'SPREADSHEET_ID';
+const REV_PROPERTY = 'rev'; // number of the last save (DataStore.js)
 
 // One wide sheet, one row per record; columns reused per kind (see DataStore).
 const MAIN_HEADERS = [
@@ -15,7 +16,7 @@ const MAIN_HEADERS = [
   'status', 'approval_id', 'note', 'ts', 'provider', 'title',
   'detail', 'decided_by', 'decided_at', 'claimed_by', 'claimed_at',
   'finished_at', 'error', 'project_id', 'updated_at', 'provider_session_id',
-  'reply', 'mode',
+  'reply', 'mode', 'rev',
 ];
 
 // Column indexes in MAIN_HEADERS (0-based).
@@ -24,7 +25,7 @@ const COL = {
   STATUS: 6, APPROVAL_ID: 7, NOTE: 8, TS: 9, PROVIDER: 10, TITLE: 11,
   DETAIL: 12, DECIDED_BY: 13, DECIDED_AT: 14, CLAIMED_BY: 15, CLAIMED_AT: 16,
   FINISHED_AT: 17, ERROR: 18, PROJECT_ID: 19, UPDATED_AT: 20,
-  PROVIDER_SESSION_ID: 21, REPLY: 22, MODE: 23,
+  PROVIDER_SESSION_ID: 21, REPLY: 22, MODE: 23, REV: 24,
 };
 
 // --- Text safety (formula injection, main.md §3.4/§5) ------------------------

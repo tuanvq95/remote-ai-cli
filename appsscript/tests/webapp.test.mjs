@@ -13,12 +13,11 @@ const here = dirname(fileURLToPath(import.meta.url));
 
 function loadWebApp({ agent = '', client = '' }) {
   const tokens = { AGENT_TOKEN: agent, CLIENT_TOKEN: client };
-  const configSrc = readFileSync(join(here, '..', 'Config.js'), 'utf8');
-  const apiSrc = readFileSync(join(here, '..', 'WebAppApi.js'), 'utf8');
   const ctx = vm.createContext({
     PropertiesService: {
       getScriptProperties: () => ({
         getProperty: (k) => tokens[k] ?? null,
+        getProperties: () => ({ ...tokens }),
         setProperty: () => {},
       }),
     },
@@ -29,8 +28,9 @@ function loadWebApp({ agent = '', client = '' }) {
     },
     console,
   });
-  vm.runInContext(configSrc, ctx);
-  vm.runInContext(apiSrc, ctx);
+  for (const file of ['Config', 'DataStore', 'WebAppApi', 'ClientApi']) {
+    vm.runInContext(readFileSync(join(here, '..', `${file}.js`), 'utf8'), ctx);
+  }
   return ctx;
 }
 

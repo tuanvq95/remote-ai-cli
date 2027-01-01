@@ -37,12 +37,17 @@ function doPost(e) {
   if (!known) {
     return json_({ success: false, error: 'unknown action: ' + action });
   }
-  if (ACTION_TOKENS[action] === 'CLIENT_TOKEN') {
+  if (action === 'submit') {
     return json_({ success: false, error: 'not available yet: ' + action });
   }
 
   try {
-    const spreadsheetId = PropertiesService.getScriptProperties().getProperty(SPREADSHEET_ID_PROPERTY);
+    const properties = PropertiesService.getScriptProperties();
+    if (action === 'view') {
+      const unchanged = viewUnchanged_(body, properties.getProperties());
+      if (unchanged) return json_(Object.assign({ success: true }, unchanged));
+    }
+    const spreadsheetId = properties.getProperty(SPREADSHEET_ID_PROPERTY);
     if (!spreadsheetId) {
       return json_({ success: false, error: 'spreadsheet not configured: run setupRai in the editor' });
     }
@@ -58,6 +63,10 @@ function doPost(e) {
         const claimed = handleClaim_(store, body);
         if (claimed.command) renderAll_(spreadsheet, store);
         return claimed;
+      }
+      if (action === 'view') {
+        const templates = readTemplates_(spreadsheet.getSheetByName(UI_SHEET));
+        return handleView_(store, body, properties.getProperties(), templates);
       }
       const synced = handleSync_(store, body);
       // Idle polls change nothing: only the host clock is redrawn.

@@ -71,6 +71,7 @@ function formatTime_(iso) {
 /** Sample commands the user keeps in the right region: name -> templates. */
 function readTemplates_(sheet) {
   const templates = {};
+  if (!sheet) return templates;
   const last = sheet.getLastRow();
   if (last <= SAMPLE_HEADER_ROW) return templates;
   sheet
@@ -79,7 +80,11 @@ function readTemplates_(sheet) {
     .forEach(function (row) {
       const name = String(row[0]).trim();
       if (name.charAt(0) !== '/' || CONTROL_COMMANDS.has(name)) return;
-      templates[name] = { claude: String(row[2]), codex: String(row[3]) };
+      templates[name] = {
+        description: String(row[1]),
+        claude: String(row[2]),
+        codex: String(row[3]),
+      };
     });
   return templates;
 }
