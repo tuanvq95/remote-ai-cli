@@ -1,14 +1,22 @@
 /**
- * WebAppApi.js — doPost(e): the machine-A <-> Apps Script HTTP API.
+ * WebAppApi.js — doPost(e): the HTTP API of machine A (the agent) and machine B
+ * (the All-in-One client, ClientApi.js).
  *
- * Request:  POST {"token": "...", "action": "sync"|"claim"|"setup", "host_id": "...", ...}
+ * Request:  POST {"token": "...", "action": "sync"|"claim"|"setup"|"submit"|"view", ...}
  * Response: {"success": true, ...} | {"success": false, "error": "..."}
  *
  * Security (main.md §4.3): token from Script Properties; constant-time compare;
  * token never logged, never in the URL query string.
  */
 
-const WEBAPP_ACTIONS = new Set(['sync', 'claim', 'setup']);
+// Each action takes one token only, so machine B's token cannot act as the agent.
+const ACTION_TOKENS = {
+  sync: 'AGENT_TOKEN',
+  claim: 'AGENT_TOKEN',
+  setup: 'AGENT_TOKEN',
+  submit: 'CLIENT_TOKEN',
+  view: 'CLIENT_TOKEN',
+};
 
 function doPost(e) {
   let body;
@@ -18,13 +26,19 @@ function doPost(e) {
     return json_({ success: false, error: 'invalid JSON body' });
   }
 
-  if (!checkToken_(body.token)) {
+  const action = String(body.action || '');
+  const known = Object.prototype.hasOwnProperty.call(ACTION_TOKENS, action);
+  const authorized = known
+    ? checkToken_(body.token, ACTION_TOKENS[action])
+    : checkToken_(body.token, 'AGENT_TOKEN') || checkToken_(body.token, 'CLIENT_TOKEN');
+  if (!authorized) {
     return json_({ success: false, error: 'unauthorized' });
   }
-
-  const action = String(body.action || '');
-  if (!WEBAPP_ACTIONS.has(action)) {
+  if (!known) {
     return json_({ success: false, error: 'unknown action: ' + action });
+  }
+  if (ACTION_TOKENS[action] === 'CLIENT_TOKEN') {
+    return json_({ success: false, error: 'not available yet: ' + action });
   }
 
   try {
@@ -225,8 +239,8 @@ function handleClaim_(store, body) {
   return { command: toCommand_(row) };
 }
 
-function checkToken_(token) {
-  const expected = PropertiesService.getScriptProperties().getProperty('AGENT_TOKEN') || '';
+function checkToken_(token, propertyName) {
+  const expected = PropertiesService.getScriptProperties().getProperty(propertyName) || '';
   if (!expected) return false;
   return constantTimeEquals_(String(token || ''), expected);
 }

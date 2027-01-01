@@ -36,7 +36,8 @@ function setupRai() {
     if (blank && blank.getLastRow() === 0) ss.deleteSheet(blank);
   });
   PropertiesService.getScriptProperties().setProperty(SPREADSHEET_ID_PROPERTY, ss.getId());
-  ensureToken_();
+  ensureToken_('AGENT_TOKEN');
+  ensureToken_('CLIENT_TOKEN');
 }
 
 /**
@@ -140,12 +141,13 @@ function takeSamples_(ui) {
   return samples;
 }
 
-/** Generate the agent token once. It is never logged: read it in the editor at
- *  Project Settings > Script properties > AGENT_TOKEN. */
-function ensureToken_() {
+/** Generate one token, once. It is never logged: read it in the editor at
+ *  Project Settings > Script properties. AGENT_TOKEN is machine A's,
+ *  CLIENT_TOKEN is the All-in-One tab's on machine B. */
+function ensureToken_(propertyName) {
   const props = PropertiesService.getScriptProperties();
-  if (props.getProperty('AGENT_TOKEN')) return;
+  if (props.getProperty(propertyName)) return;
   const token = Utilities.getUuid() + Utilities.getUuid().replace(/-/g, '');
-  props.setProperty('AGENT_TOKEN', token);
-  Logger.log('AGENT_TOKEN đã lưu trong Project Settings > Script properties.');
+  props.setProperty(propertyName, token);
+  Logger.log(propertyName + ' đã lưu trong Project Settings > Script properties.');
 }
