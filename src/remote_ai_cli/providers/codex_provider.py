@@ -613,13 +613,22 @@ class _CodexServer:
 
     @staticmethod
     def _describe_request(entry: _SessionEntry, method: str, params: dict[str, Any]) -> str:
-        """What the user is asked to allow."""
-        lines = [str(params.get("command") or "")]
-        lines += entry.changed_files.get(str(params.get("itemId") or ""), [])
+        """What the user is asked to allow. What is granted comes first: a long
+        command or list of files may be cut at the end."""
+        lines = []
         if params.get("grantRoot"):
             lines.append(f"Cho phép ghi vào: {params['grantRoot']}")
-        if params.get("permissions"):
-            lines.append(json.dumps(params["permissions"], ensure_ascii=False))
+        for key, label in (
+            ("permissions", "Cấp quyền"),
+            ("additionalPermissions", "Cấp thêm quyền"),
+            ("networkApprovalContext", "Truy cập mạng"),
+        ):
+            if params.get(key):
+                lines.append(f"{label}: {json.dumps(params[key], ensure_ascii=False)}")
+        if params.get("cwd"):
+            lines.append(f"Thư mục: {params['cwd']}")
+        lines.append(str(params.get("command") or ""))
+        lines += entry.changed_files.get(str(params.get("itemId") or ""), [])
         if params.get("reason"):
             lines.append(f"Lý do: {params['reason']}")
         return "\n".join(line for line in lines if line) or method

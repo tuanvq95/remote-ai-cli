@@ -198,6 +198,22 @@ def test_a_permission_request_shows_what_is_granted() -> None:
     assert '"network"' in text and "tải gói" in text
 
 
+def test_what_a_request_grants_is_never_cut_off() -> None:
+    server, _handle, events = make_server()
+    changes = [{"path": f"src/a/long/folder/name/{i}.py"} for i in range(150)]
+    item = {"id": "i9", "type": "fileChange", "changes": changes}
+    server._dispatch({"method": "item/started", "params": {"threadId": "thread-1", "item": item}})
+    text = asked(server, events, "fileChange", grantRoot="C:/", reason="r" * 4000)
+    assert "đã cắt" in text and "C:/" in text
+
+    extra = {
+        "additionalPermissions": {"fileSystem": {"write": ["D:/other"]}},
+        "networkApprovalContext": {"host": "example.com", "protocol": "https"},
+    }
+    text = asked(server, events, "commandExecution", command="x" * 5000, cwd="D:/proj", **extra)
+    assert all(part in text for part in ("D:/other", "example.com", "D:/proj"))
+
+
 def test_unknown_server_request_gets_empty_result() -> None:
     server, _handle, events = make_server()
     sent: list[dict] = []
