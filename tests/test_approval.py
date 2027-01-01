@@ -24,7 +24,7 @@ from remote_ai_cli.config import (
 )
 from remote_ai_cli.db import Database
 from remote_ai_cli.providers.base import ProviderSession, ProviderStatus
-from remote_ai_cli.repositories import STATUS_DONE, STATUS_FAILED
+from remote_ai_cli.repositories import STATUS_FAILED, STATUS_RUNNING
 from remote_ai_cli.session_manager import SessionManager
 from remote_ai_cli.transport import RemoteCommand
 
@@ -206,7 +206,7 @@ def test_sensitive_action_approved_executes(tmp_path: Path) -> None:
     core.approvals.decide(aid, "APPROVED")
     assert core.resume_pending_approvals() == 1
     row = db.one("SELECT status FROM commands WHERE command_id = 'c-ok'")
-    assert row is not None and row["status"] == STATUS_DONE
+    assert row is not None and row["status"] == STATUS_RUNNING
     assert any(call[0] == "prompt" for call in provider.calls)
 
 

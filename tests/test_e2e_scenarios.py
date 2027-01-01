@@ -28,7 +28,7 @@ from remote_ai_cli.providers.base import (
     ProviderSession,
     ProviderStatus,
 )
-from remote_ai_cli.repositories import STATUS_DONE, STATUS_FAILED
+from remote_ai_cli.repositories import STATUS_FAILED, STATUS_RUNNING
 from remote_ai_cli.session_manager import SessionManager
 
 WORKDIR = "C:\\code\\proj-a"
@@ -140,7 +140,7 @@ def test_e2e_02_04_05_create_and_prompt(env) -> None:
     send("SEND_PROMPT", {"prompt": "hello world"}, "c2", session_id=sid)
     poll(core)
     assert (sid, "hello world") in prov.prompts
-    assert db.one("SELECT status FROM commands WHERE command_id='c2'")["status"] == STATUS_DONE
+    assert db.one("SELECT status FROM commands WHERE command_id='c2'")["status"] == STATUS_RUNNING
 
 
 def test_e2e_07_second_prompt_same_session(env) -> None:

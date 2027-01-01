@@ -43,6 +43,7 @@ from remote_ai_cli.repositories import (
     STATUS_CLAIMED,
     STATUS_DONE,
     STATUS_FAILED,
+    STATUS_RUNNING,
     CommandRepository,
     EventRepository,
     SessionRepository,
@@ -166,8 +167,13 @@ class AgentCore:
     # --- boot recovery -------------------------------------------------------
 
     def _reconcile_boot(self) -> None:
-        """Crashed mid-run claims must not silently re-execute (M12)."""
-        for status in (STATUS_CLAIMED, STATUS_WAITING_APPROVAL):
+        """Crashed mid-run claims must not silently re-execute (M12). Commands
+        saved but never claimed are still PENDING: the next poll runs them."""
+        for status, reason in (
+            (STATUS_CLAIMED, "agent restarted mid-run"),
+            (STATUS_WAITING_APPROVAL, "agent restarted mid-run"),
+            (STATUS_RUNNING, "Lượt chạy bị ngắt"),
+        ):
             rows = self.db.query(
                 "SELECT command_id, sheet_row FROM commands WHERE status = ?", (status,)
             )
@@ -175,12 +181,8 @@ class AgentCore:
                 logger.warning(
                     "Recovering stale %s command %s -> FAILED", status, row["command_id"]
                 )
-                self.cmd_repo.finish(
-                    row["command_id"], STATUS_FAILED, error="agent restarted mid-run"
-                )
-                self.transport.mark_finished(
-                    row["sheet_row"], STATUS_FAILED, error="agent restarted mid-run"
-                )
+                self.cmd_repo.finish(row["command_id"], STATUS_FAILED, error=reason)
+                self.transport.mark_finished(row["sheet_row"], STATUS_FAILED, error=reason)
         # M11: whatever was waiting for these approvals died with the old
         # process — expire them so the UI does not show ghosts.
         timed_out = self.approvals.expire_timeouts(everything=True)
@@ -221,7 +223,7 @@ class AgentCore:
                 rcmd.payload,
                 sheet_row=rcmd.ref,
             )
-            if not is_new:
+            if not is_new and not self.cmd_repo.is_unclaimed(rcmd.command_id):
                 # Already known locally; remote status may lag. Skip re-execution.
                 logger.debug("Command %s already in local DB — skipping", rcmd.command_id)
                 self._remirror(rcmd.command_id)
@@ -241,11 +243,9 @@ class AgentCore:
     def _remirror(self, command_id: str) -> None:
         """Still offered as pending: the sheet missed our status update."""
         row = self.db.one("SELECT * FROM commands WHERE command_id = ?", (command_id,))
-        if row is None or row["status"] not in (STATUS_DONE, STATUS_FAILED):
+        if row is None or row["status"] not in (STATUS_RUNNING, STATUS_DONE, STATUS_FAILED):
             return
-        running = self.manager is not None and self.manager.is_pending(command_id)
-        status = "RUNNING" if running else row["status"]
-        self.transport.mark_finished(row["sheet_row"], status, error=row["error"] or "")
+        self.transport.mark_finished(row["sheet_row"], row["status"], error=row["error"] or "")
 
     def _mirror_sessions(self) -> None:
         """Queue every session whose state changed since it was last sent."""
@@ -296,15 +296,18 @@ class AgentCore:
             return False
 
     def _complete(self, row: sqlite3.Row) -> None:
-        """Record a successful dispatch. A prompt stays RUNNING on the sheet
-        until its turn ends; SQLite says DONE so it can never run again."""
+        """Record a successful dispatch. A prompt stays RUNNING until its turn
+        ends; only PENDING commands can be claimed, so it never runs again."""
         command_id = row["command_id"]
         with self._turn_lock:
             if command_id in self._ended_turns:
                 return  # the turn already finished and reported
-            self.cmd_repo.finish(command_id, STATUS_DONE)
-            running = self.manager is not None and self.manager.is_pending(command_id)
-            self.transport.mark_finished(row["sheet_row"], "RUNNING" if running else STATUS_DONE)
+            if self.manager is not None and self.manager.is_pending(command_id):
+                self.cmd_repo.mark_running(command_id)
+                self.transport.mark_finished(row["sheet_row"], STATUS_RUNNING)
+            else:
+                self.cmd_repo.finish(command_id, STATUS_DONE)
+                self.transport.mark_finished(row["sheet_row"], STATUS_DONE)
 
     def finish_turn(self, session_id: str, command_id: str, error: str = "") -> None:
         """SessionManager callback: the reply to one prompt is complete."""

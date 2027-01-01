@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from contract_env import NODE, Env
 from fakes import FUTURE, FakeTransport, remote_cmd
 from remote_ai_cli.agent_core import STATUS_WAITING_APPROVAL, AgentCore
 from remote_ai_cli.apps_script_client import AppsScriptClient, AppsScriptError
@@ -187,6 +188,68 @@ def test_unfinished_session_marked_error_not_resumed_silently(tmp_path: Path) ->
     # provider process was started before the prompt went out. Silent re-use of
     # the OLD process is not acceptable (it is gone after a restart).
     assert raised or ("start", sid) in provider.calls
+
+
+# --- commands stuck by a restart (the real Web App, see contract_env.py) -----------
+
+needs_node = pytest.mark.skipif(NODE is None, reason="node is not installed")
+
+
+def restart(env: Env, tmp_path: Path, ttl: int = 300) -> Env:
+    """A new agent process on the same SQLite file and the same sheet."""
+    after = Env(tmp_path, env.bridge)
+    after.core.cfg.agent.command_ttl_seconds = ttl
+    after.core._reconcile_boot()
+    after.manager.reconcile_boot()
+    after.tick()
+    return after
+
+
+def sent_prompts(env: Env) -> list[tuple[str, ...]]:
+    return [c for c in env.claude.calls if c[0] == "prompt"]
+
+
+@needs_node
+@pytest.mark.parametrize("ttl, status", [(300, "xong"), (0, "lỗi")])
+def test_boot_requeues_command_saved_but_not_claimed(
+    env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ttl: int, status: str
+) -> None:
+    env.type("/new proj-a claude")
+    env.tick()
+    env.type("/status")
+
+    def crash(_command_id: str) -> bool:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(env.core, "execute_command", crash)
+    with pytest.raises(KeyboardInterrupt):
+        env.core.poll_once()
+
+    after = restart(env, tmp_path, ttl)
+    after.tick()
+    row = after.row("/status")
+    assert row[1] == status
+    assert row[2].count("claude") == (1 if ttl else 0)  # answered once, or not at all
+    assert ("quá hạn" in row[2]) is (ttl == 0)
+
+
+@needs_node
+@pytest.mark.parametrize("reported", [True, False])
+def test_boot_reports_turn_lost_after_dispatch(env: Env, tmp_path: Path, reported: bool) -> None:
+    """The sheet says RUNNING, or still PENDING when the report never got out."""
+    env.type("/new proj-a claude")
+    env.tick()
+    env.type("viec")
+    if not reported:
+        env.core._flush_transport = lambda: None  # type: ignore[method-assign]
+    env.core.poll_once()
+    assert len(sent_prompts(env)) == 1
+    assert env.row("viec")[1] == ("đang chạy" if reported else "chờ")
+
+    after = restart(env, tmp_path)
+    after.tick()
+    assert after.row("viec")[1:3] == ["lỗi", "Lượt chạy bị ngắt"]
+    assert sent_prompts(after) == []
 
 
 # --- helpers ------------------------------------------------------------------------

@@ -12,6 +12,7 @@ from remote_ai_cli.db import Database
 
 STATUS_PENDING = "PENDING"
 STATUS_CLAIMED = "CLAIMED"
+STATUS_RUNNING = "RUNNING"  # prompt sent to the AI, its turn has not ended
 STATUS_DONE = "DONE"
 STATUS_FAILED = "FAILED"
 
@@ -62,6 +63,15 @@ class CommandRepository:
             (STATUS_CLAIMED, host_id, _now(), command_id, STATUS_PENDING),
         )
         return cur.rowcount > 0
+
+    def is_unclaimed(self, command_id: str) -> bool:
+        row = self.db.one("SELECT status FROM commands WHERE command_id = ?", (command_id,))
+        return row is not None and row["status"] == STATUS_PENDING
+
+    def mark_running(self, command_id: str) -> None:
+        self.db.execute(
+            "UPDATE commands SET status = ? WHERE command_id = ?", (STATUS_RUNNING, command_id)
+        )
 
     def finish(self, command_id: str, status: str, error: str = "") -> None:
         self.db.execute(
