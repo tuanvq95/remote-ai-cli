@@ -4,7 +4,12 @@
  * view: the lists (projects, sessions, samples, unfinished commands, requests
  * waiting for approval) in full, and the conversation of one session from the
  * number `since` on.
+ * submit: one line typed by the user, for an existing session or a new one. The
+ * client chooses `command_id`, so sending again after a lost answer is safe.
  */
+
+const COMMAND_ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
+const MAX_TITLE_CHARS = 60;
 
 /** What every view answer carries. `props` is getProperties(). */
 function viewStatus_(props) {
@@ -79,4 +84,63 @@ function handleView_(store, body, props, templates) {
       return { event_id: o.row_id, command_id: o.command_id, content: o.content };
     }),
   });
+}
+
+/**
+ * A refusal ({success: false}) writes nothing. Any other answer has a command
+ * row, whose status may be FAILED already.
+ */
+function handleSubmit_(store, body, templates) {
+  const refuse = function (error) {
+    return { success: false, error: error };
+  };
+  const id = String(body.command_id || '');
+  if (!COMMAND_ID_PATTERN.test(id)) return refuse('command_id không hợp lệ');
+
+  const existing = store.find('command', 'row_id', id);
+  if (existing) return submitResult_(existing, true);
+
+  const text = String(body.text || '');
+  if (!text.trim()) return refuse('Tin trống');
+  if (text.length > MAX_TEXT_CHARS) return refuse(TOO_LONG);
+
+  let sessionId = String(body.session_id || '');
+  if (body.new_session) {
+    const projectId = String(body.new_session.project_id || '');
+    const provider = String(body.new_session.provider || '');
+    // The agent reads "/new <project> <provider> <title>" split at spaces.
+    if (!/^\S+$/.test(projectId) || (provider !== 'claude' && provider !== 'codex')) {
+      return refuse('Dự án hoặc loại AI không hợp lệ');
+    }
+    const title = shortTitle_(body.new_session.title) || shortTitle_(text);
+    const line = ['/new', projectId, provider, title].join(' ');
+    const ctx = { commandId: id + '-new', openSession: '', shownApproval: '', fromClient: true };
+    sessionId = submitCommand_(store, line, templates, ctx).session_id;
+  } else if (!sessionId || !store.find('session', 'session_id', sessionId)) {
+    return refuse('Không tìm thấy cuộc chat');
+  }
+
+  const row = submitCommand_(store, text, templates, {
+    commandId: id,
+    openSession: sessionId,
+    shownApproval: String(body.approval_id || ''),
+    fromClient: true,
+  });
+  return submitResult_(row, false);
+}
+
+function submitResult_(row, duplicate) {
+  return {
+    command_id: row.row_id,
+    session_id: row.session_id,
+    status: row.status,
+    error: row.status === 'FAILED' ? row.reply : '',
+    duplicate: duplicate,
+  };
+}
+
+/** One line, cut between characters (never through an emoji). */
+function shortTitle_(text) {
+  const line = String(text || '').trim().replace(/\s+/g, ' ');
+  return Array.from(line).slice(0, MAX_TITLE_CHARS).join('').trim();
 }

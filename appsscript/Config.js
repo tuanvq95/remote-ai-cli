@@ -30,6 +30,9 @@ const COL = {
 
 // --- Text safety (formula injection, main.md §3.4/§5) ------------------------
 
+const MAX_TEXT_CHARS = 45000; // a cell holds 50k
+const TOO_LONG = 'Tin quá dài (tối đa 45.000 ký tự)';
+
 /**
  * Escape a cell value so Sheets stores it exactly as given. The leading '
  * marks plain text: no formulas, and no "50%" -> 0.5 or "1/2" -> date.
@@ -37,7 +40,7 @@ const COL = {
 function safeText(value) {
   let s = String(value === null || value === undefined ? '' : value);
   // Cells cap at 50k chars; truncate defensively (chunking lives in the agent).
-  if (s.length > 45000) s = s.slice(0, 45000);
+  if (s.length > MAX_TEXT_CHARS) s = s.slice(0, MAX_TEXT_CHARS);
   return s === '' ? '' : "'" + s;
 }
 

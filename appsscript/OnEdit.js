@@ -30,7 +30,10 @@ function onInput_(e, sheet) {
     if (last.text === text && now - last.at < 2000) return;
     props.setProperty('last_input', JSON.stringify({ text: text, at: now }));
 
-    submitCommand_(store, text, readTemplates_(sheet));
+    submitCommand_(store, text, readTemplates_(sheet), {
+      openSession: getOpenSession_(),
+      shownApproval: props.getProperty('shown_approval') || '',
+    });
     renderAll_(e.source, store);
   });
   // Cleared only after the command is stored, so nothing typed is ever lost.

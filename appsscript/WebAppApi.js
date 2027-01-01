@@ -37,9 +37,6 @@ function doPost(e) {
   if (!known) {
     return json_({ success: false, error: 'unknown action: ' + action });
   }
-  if (action === 'submit') {
-    return json_({ success: false, error: 'not available yet: ' + action });
-  }
 
   try {
     const properties = PropertiesService.getScriptProperties();
@@ -64,9 +61,14 @@ function doPost(e) {
         if (claimed.command) renderAll_(spreadsheet, store);
         return claimed;
       }
-      if (action === 'view') {
+      if (action === 'view' || action === 'submit') {
         const templates = readTemplates_(spreadsheet.getSheetByName(UI_SHEET));
-        return handleView_(store, body, properties.getProperties(), templates);
+        if (action === 'view') {
+          return handleView_(store, body, properties.getProperties(), templates);
+        }
+        const submitted = handleSubmit_(store, body, templates);
+        if (store.dirty) renderAll_(spreadsheet, store);
+        return submitted;
       }
       const synced = handleSync_(store, body);
       // Idle polls change nothing: only the host clock is redrawn.
@@ -200,10 +202,12 @@ function applyCommandUpdate_(store, update, now) {
   if (update.error) fields.reply = update.error;
   store.set(row, fields);
 
-  // A failed /new removes its placeholder and reopens the previous session.
+  // A failed /new from the sheet removes its placeholder and reopens the
+  // previous session. From the client the chat stays, with the error in it.
   if (update.status !== 'FAILED' || row.content.split(/\s+/)[0] !== '/new') return;
   const placeholder = store.find('session', 'session_id', row.session_id);
   if (!placeholder || placeholder.status !== 'CREATING') return;
+  if (row.detail === CLIENT_NEW) return store.set(placeholder, { status: 'ERROR' });
   store.removeWhere(function (r) {
     return r === placeholder;
   });

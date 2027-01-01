@@ -167,6 +167,14 @@ class Env:
         assert reply["success"], reply
         return reply
 
+    def client_submit(self, command_id: str, text: str, **body: Any) -> dict[str, Any]:
+        """Send one line; `session_id` or `new_session` says where."""
+        return self.post_client("submit", command_id=command_id, text=text, **body)
+
+    def data(self) -> list[list[Any]]:
+        rows: list[list[Any]] = self.bridge.call("data")
+        return rows
+
     def open_session(self) -> str:
         return str(self.bridge.call("property", name="open_session"))
 

@@ -24,17 +24,28 @@ const HELP_TEXT = [
   'Dòng không bắt đầu bằng / là prompt gửi cho AI. Lệnh mẫu ở vùng phải dùng {noidung}.',
 ].join('\n');
 
+// `detail` of a /new sent by the client: when it fails, its session stays.
+const CLIENT_NEW = 'client';
+
 const NEEDS_SESSION = new Set([
   '/status', '/stop', '/end', '/resume', '/mode', '/ok', '/no',
   '/clear', '/compact', '/context', '/model',
 ]);
 
-function submitCommand_(store, text, templates) {
+/**
+ * @param ctx.openSession   the session the line is for
+ * @param ctx.shownApproval the request a /ok or /no answers
+ * @param ctx.commandId     row id to use (default: a new one)
+ * @param ctx.fromClient    typed in the All-in-One tab: the session open on the
+ *                          sheet is left alone
+ * @return the command row, or null when the line needs none
+ */
+function submitCommand_(store, text, templates, ctx) {
   const parsed = parseCommand(text);
-  if (!parsed) return;
-  const open = getOpenSession_();
+  if (!parsed) return null;
+  const open = ctx.openSession;
   const session = open ? store.find('session', 'session_id', open) : null;
-  const id = simpleId('cmd');
+  const id = ctx.commandId || simpleId('cmd');
   const record = {
     row_id: id,
     command_id: id,
@@ -48,7 +59,7 @@ function submitCommand_(store, text, templates) {
   const reject = function (message) {
     record.status = 'FAILED';
     record.reply = message;
-    store.add(record);
+    return store.add(record);
   };
   const noSession = 'Chưa mở session — dùng /new <dự án> <claude|codex> hoặc /open <số>';
 
@@ -62,19 +73,23 @@ function submitCommand_(store, text, templates) {
     const pattern = session.provider === 'codex' ? template.codex : template.claude;
     if (!pattern) return reject('Lệnh mẫu chưa có nội dung cho ' + session.provider);
     record.content = pattern.split('{noidung}').join(parsed.args.trim());
+    // Saving would cut it, and the AI would act on half a request.
+    if (record.content.length > MAX_TEXT_CHARS) return reject(TOO_LONG);
     record.detail = 'prompt';
   } else if (parsed.name === '/help') {
     record.status = 'DONE';
     record.reply = HELP_TEXT;
   } else if (parsed.name === '/open') {
+    if (ctx.fromClient) return reject('Chọn cuộc chat trong danh sách bên trái');
     const target = store.ofKind('session')[Number(parsed.args.trim()) - 1];
     if (!target) return reject('/open cần số thứ tự hợp lệ ở cột #');
     setOpenSession_(target.session_id);
     store.dirty = true;
-    return;
+    return null;
   } else if (parsed.name === '/new') {
     const args = parsed.args.trim().split(/\s+/);
-    if (args.length < 2 || args.length > 3 || (args[1] !== 'claude' && args[1] !== 'codex')) {
+    const tooMany = args.length > 3 && !ctx.fromClient;
+    if (args.length < 2 || tooMany || (args[1] !== 'claude' && args[1] !== 'codex')) {
       return reject('Cú pháp: /new <dự án> <claude|codex> [tên không có khoảng trắng]');
     }
     // Create a placeholder and open it now, so a prompt typed right after /new
@@ -85,22 +100,28 @@ function submitCommand_(store, text, templates) {
       session_id: sessionId,
       project_id: args[0],
       provider: args[1],
-      title: args[2] || '',
+      title: args.slice(2).join(' '),
       status: 'CREATING',
       ts: record.ts,
     });
     record.session_id = sessionId;
-    record.user = open; // restored if the agent cannot create the session
-    setOpenSession_(sessionId);
+    if (ctx.fromClient) {
+      record.detail = CLIENT_NEW;
+    } else {
+      record.user = open; // restored if the agent cannot create the session
+      setOpenSession_(sessionId);
+    }
   } else if (NEEDS_SESSION.has(parsed.name) && !session) {
     return reject(noSession);
   } else if (parsed.name === '/ok' || parsed.name === '/no') {
-    const shown = PropertiesService.getScriptProperties().getProperty('shown_approval') || '';
+    const shown = ctx.shownApproval;
     const approval = shown ? store.find('approval', 'approval_id', shown) : null;
     if (!approval || approval.status !== 'PENDING' || approval.session_id !== open) {
-      return reject('Không có hành động nào đang chờ duyệt ở dòng 3');
+      return reject(
+        ctx.fromClient ? 'Yêu cầu đã hết hiệu lực' : 'Không có hành động nào đang chờ duyệt ở dòng 3'
+      );
     }
     record.approval_id = shown;
   }
-  store.add(record);
+  return store.add(record);
 }
