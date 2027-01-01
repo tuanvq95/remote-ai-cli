@@ -46,6 +46,7 @@ function setupRai() {
  */
 function applyLayout_(ss) {
   const data = getDataSheet(ss);
+  ensureColumns_(data, MAIN_HEADERS.length);
   data.getRange(1, 1, 1, MAIN_HEADERS.length).setValues([MAIN_HEADERS.slice()]);
 
   const ui = ss.getSheetByName(UI_SHEET) || ss.insertSheet(UI_SHEET, 0);
@@ -54,10 +55,7 @@ function applyLayout_(ss) {
   data.hideSheet();
 
   ensureRows_(ui, SAMPLE_HEADER_ROW + 1);
-  const columns = ui.getMaxColumns();
-  if (columns < UI_COLUMN_WIDTHS.length) {
-    ui.insertColumnsAfter(columns, UI_COLUMN_WIDTHS.length - columns);
-  }
+  ensureColumns_(ui, UI_COLUMN_WIDTHS.length);
   // merge() below throws when it cuts through a merge made by hand.
   ui.getRange(1, 1, ui.getMaxRows(), ui.getMaxColumns()).breakApart();
   ui.showColumns(1, UI_COLUMN_WIDTHS.length);

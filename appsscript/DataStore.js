@@ -25,6 +25,11 @@ function ensureRows_(sheet, needed) {
   if (needed > max) sheet.insertRowsAfter(max, needed - max);
 }
 
+function ensureColumns_(sheet, needed) {
+  const max = sheet.getMaxColumns();
+  if (needed > max) sheet.insertColumnsAfter(max, needed - max);
+}
+
 function cellToString_(value) {
   if (value === null || value === undefined) return '';
   // Sheets may auto-convert ISO strings into Date objects.
@@ -104,8 +109,11 @@ function saveStore_(sheet, store) {
     })
   );
   ensureRows_(sheet, table.length);
+  ensureColumns_(sheet, MAIN_HEADERS.length);
+  // Before clearing: a range that does not exist must not cost the history.
+  const range = sheet.getRange(1, 1, table.length, MAIN_HEADERS.length);
   sheet.clearContents();
-  sheet.getRange(1, 1, table.length, MAIN_HEADERS.length).setValues(table);
+  range.setValues(table);
 }
 
 /** The number of the last save. A sheet never saved by this version counts as 1,

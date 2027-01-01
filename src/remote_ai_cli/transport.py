@@ -3,6 +3,7 @@ world. Implemented by AppsScriptTransport; tests use an in-memory fake."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -68,8 +69,12 @@ class Transport(Protocol):
         """Replace the sheet's project list (ids and names, never paths)."""
         ...
 
-    def flush_pending(self) -> None:
-        """Ship queued mirrors in one request; keep them for later on failure."""
+    def flush_pending(self, send_output: Callable[[], bool] | None = None) -> None:
+        """Ship queued mirrors in one request; keep them for later on failure.
+
+        `send_output` runs first when there is something to ship. If it returns
+        False the mirrors wait too: machine B stops asking once a command is
+        done, so the answer must be there before the status."""
         ...
 
     # --- housekeeping ---------------------------------------------------------------

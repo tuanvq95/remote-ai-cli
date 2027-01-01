@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from contract_env import NODE, Env
+from contract_env import NODE, Bridge, Env
 from fakes import FUTURE, FakeTransport, remote_cmd
 from remote_ai_cli.agent_core import STATUS_WAITING_APPROVAL, AgentCore
 from remote_ai_cli.apps_script_client import AppsScriptClient, AppsScriptError
@@ -250,6 +250,52 @@ def test_boot_reports_turn_lost_after_dispatch(env: Env, tmp_path: Path, reporte
     after.tick()
     assert after.row("viec")[1:3] == ["lỗi", "Lượt chạy bị ngắt"]
     assert sent_prompts(after) == []
+
+
+@needs_node
+def test_finished_turn_stays_done_after_restart(env: Env, tmp_path: Path) -> None:
+    """The report was lost, and the next prompt revives the session at once."""
+    env.type("/new proj-a claude", "viec")
+    env.tick()
+    sid = env.session_id()
+    env.claude.finish(sid, "tra loi")
+    env.type("viec 2")
+    after = restart(env, tmp_path)
+    after.claude.finish(sid, "tra loi 2")
+    after.tick()
+    assert after.row("viec")[1:3] == ["xong", "tra loi"]
+    assert after.client_view(sid)["active"] == []
+
+
+@needs_node
+def test_boot_report_that_was_lost_is_sent_by_the_next_boot(tmp_path: Path, bridge: Bridge) -> None:
+    env = Env(tmp_path, bridge, approve_actions=["INTERRUPT"])
+    env.type("/new proj-a claude", "viec", "/stop")
+    env.tick()  # /stop now waits for an approval
+    offline = Env(tmp_path, bridge)
+    offline.client.offline = True
+    offline.core._reconcile_boot()
+    offline.core._flush_transport()
+    after = restart(env, tmp_path)
+    assert after.row("/stop")[1] == "lỗi"
+    assert after.client_view(env.session_id())["active"] == []
+
+
+@needs_node
+def test_reporting_again_changes_nothing(env: Env, tmp_path: Path) -> None:
+    sid = chat_done(env)
+    rev = env.client_view(sid)["rev"]
+    env.core._reconcile_boot()
+    env.core._flush_transport()
+    assert env.client_view(sid, since=rev)["unchanged"] is True
+
+
+def chat_done(env: Env) -> str:
+    env.type("/new proj-a claude", "viec")
+    env.tick()
+    env.claude.finish(env.session_id(), "xong")
+    env.tick()
+    return env.session_id()
 
 
 # --- helpers ------------------------------------------------------------------------

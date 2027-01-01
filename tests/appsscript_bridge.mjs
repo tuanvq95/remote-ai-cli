@@ -14,6 +14,7 @@ function makeSheet(name) {
   const cells = [];
   const rules = new Map();
   let maxRows = 100;
+  let maxColumns = 26;
   const read = (r, c) => (cells[r - 1] && cells[r - 1][c - 1]) ?? '';
   const write = (r, c, v) => {
     if (r > maxRows) throw new Error('row out of range');
@@ -34,6 +35,7 @@ function makeSheet(name) {
     return 0;
   };
   const range = (row, col, nr = 1, nc = 1) => {
+    if (col + nc - 1 > maxColumns) throw new Error('column out of range');
     const self = {
       getRow: () => row,
       getColumn: () => col,
@@ -75,7 +77,12 @@ function makeSheet(name) {
     showColumns: () => {},
     deleteRow: (row) => (cells.splice(row - 1, 1), (maxRows -= 1)),
     insertColumnBefore: (column) => cells.forEach((line) => line.splice(column - 1, 0, '')),
-    getMaxColumns: () => 26,
+    getMaxColumns: () => maxColumns,
+    insertColumnsAfter: (_after, count) => (maxColumns += count),
+    deleteColumnsAfter: (count) => {
+      cells.forEach((line) => line.splice(count));
+      maxColumns = count;
+    },
     hideColumns: () => {},
     setColumnWidth: () => {},
     setFrozenRows: (n) => (sheet.frozenRows = n),
@@ -171,6 +178,7 @@ const handlers = {
   property: ({ name }) => props[name] ?? '',
   opened: () => opened,
   data: () => sheets._data.getDataRange().getValues(),
+  narrow: ({ columns }) => void sheets._data.deleteColumnsAfter(columns),
   // A sheet filled by the version that had no "rev" column.
   forgetRev: () => {
     const last = sheets._data.getLastRow();

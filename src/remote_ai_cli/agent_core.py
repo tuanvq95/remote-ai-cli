@@ -174,15 +174,16 @@ class AgentCore:
             (STATUS_WAITING_APPROVAL, "agent restarted mid-run"),
             (STATUS_RUNNING, "Lượt chạy bị ngắt"),
         ):
-            rows = self.db.query(
-                "SELECT command_id, sheet_row FROM commands WHERE status = ?", (status,)
-            )
+            rows = self.db.query("SELECT command_id FROM commands WHERE status = ?", (status,))
             for row in rows:
                 logger.warning(
                     "Recovering stale %s command %s -> FAILED", status, row["command_id"]
                 )
                 self.cmd_repo.finish(row["command_id"], STATUS_FAILED, error=reason)
-                self.transport.mark_finished(row["sheet_row"], STATUS_FAILED, error=reason)
+        # Reports wait in memory, so the last ones may have died with the old
+        # process. The sheet ignores those it already has.
+        for row in self.cmd_repo.recently_finished():
+            self.transport.mark_finished(row["sheet_row"], row["status"], error=row["error"] or "")
         # M11: whatever was waiting for these approvals died with the old
         # process — expire them so the UI does not show ghosts.
         timed_out = self.approvals.expire_timeouts(everything=True)
@@ -262,9 +263,9 @@ class AgentCore:
             self._mirrored[session_id] = state
 
     def _flush_transport(self) -> None:
-        """Push accumulated mirrors."""
+        """Push accumulated mirrors, each after the output that came before it."""
         self._mirror_sessions()
-        self.transport.flush_pending()
+        self.transport.flush_pending(self._flush_all_output)
 
     def execute_command(self, command_id: str) -> bool:
         """Claim from SQLite, validate, execute, finish. Returns True if executed."""
@@ -738,11 +739,20 @@ class AgentCore:
                 self._sink(session_id, stream, chunk)
             logger.debug("Event %s buffered", seq)
 
-    def flush_output_once(self) -> None:
-        """Push unsynced events through the transport; mark synced on success."""
+    def _flush_all_output(self) -> bool:
+        """Push the output recorded so far. False: some of it is still here."""
+        last = self.event_repo.last_seq()
+        while (rows := self.event_repo.unsynced(limit=1)) and rows[0]["seq"] <= last:
+            if not self.flush_output_once():
+                return False
+        return True
+
+    def flush_output_once(self) -> bool:
+        """Push unsynced events through the transport; mark synced on success.
+        Returns False when they could not be sent."""
         rows = self.event_repo.unsynced(limit=self.cfg.polling.max_rows_per_flush)
         if not rows:
-            return
+            return True
         batch = [
             [
                 r["event_id"],
@@ -761,10 +771,11 @@ class AgentCore:
             self.transport.append_output(batch)
         except Exception as exc:
             logger.warning("Event flush failed (%d kept): %s", len(rows), exc)
-            return
+            return False
         self.event_repo.mark_synced([r["seq"] for r in rows])
         logger.debug("Flushed %d events", len(rows))
         self.purge_old_events()
+        return True
 
     def purge_old_events(self) -> int:
         """Retention policy (M10): drop synced events older than N days from

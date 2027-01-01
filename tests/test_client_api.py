@@ -122,6 +122,65 @@ def test_view_notices_a_removed_row(env: Env) -> None:
     assert env.client_view(sid, since=added["rev"])["projects"] == []
 
 
+# A client stops asking once nothing is pending: the answer must be there by then.
+
+
+def test_command_is_not_done_before_its_answer(env: Env) -> None:
+    sid = chat(env)
+    env.client_submit("app-00000001", "/status", session_id=sid)
+    env.core.poll_once()
+    view = env.client_view(sid)
+    assert view["active"] == []
+    assert len(texts(view)) == 2  # the answers to /new and /status
+
+
+def test_turn_ending_during_a_send_is_not_done_before_its_answer(env: Env) -> None:
+    sid = chat(env, "viec")
+    env.claude.emit(sid, ProviderEvent(kind="tool", text="▸ Read a.py"))
+    send = env.transport.append_output
+
+    def slow_send(rows: list[list[Any]]) -> None:
+        send(rows)
+        env.transport.append_output = send  # type: ignore[method-assign]
+        env.claude.finish(sid, "xong")
+
+    env.transport.append_output = slow_send  # type: ignore[method-assign]
+    env.core.flush_output_once()
+    env.core._flush_transport()
+    view = env.client_view(sid)
+    assert view["active"] == [] and texts(view)[-1] == "xong"
+
+
+def test_long_backlog_is_sent_before_done(env: Env) -> None:
+    sid = chat(env, "viec")
+    for i in range(120):
+        env.claude.emit(sid, ProviderEvent(kind="tool", text=f"▸ {i}"))
+    env.claude.finish(sid, "xong")
+    env.core._flush_transport()
+    view = env.client_view(sid)
+    assert view["active"] == [] and texts(view)[-1] == "xong"
+
+
+def test_done_waits_when_the_answer_cannot_be_sent(env: Env) -> None:
+    sid = chat(env, "viec")
+    env.claude.finish(sid, "xong")
+    env.client.offline = True
+    env.core._flush_transport()
+    env.client.offline = False
+    assert len(env.client_view(sid)["active"]) == 1
+    env.core._flush_transport()
+    view = env.client_view(sid)
+    assert view["active"] == [] and texts(view)[-1] == "xong"
+
+
+def test_history_survives_a_sheet_without_spare_columns(env: Env) -> None:
+    sid = chat(env, "viec")
+    env.bridge.call("narrow", columns=24)  # the user deleted the unused columns
+    env.type("them")
+    view = env.client_view(sid)
+    assert [c["text"] for c in view["commands"]] == ["/new proj-a claude api", "viec", "them"]
+
+
 @pytest.mark.parametrize("since", ["abc", None, -1, 10**9])
 def test_unusable_since_returns_everything(env: Env, since: Any) -> None:
     sid = chat(env, "viec")

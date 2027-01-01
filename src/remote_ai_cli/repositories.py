@@ -68,6 +68,15 @@ class CommandRepository:
         row = self.db.one("SELECT status FROM commands WHERE command_id = ?", (command_id,))
         return row is not None and row["status"] == STATUS_PENDING
 
+    def recently_finished(self, limit: int = 200) -> list[sqlite3.Row]:
+        """Oldest first."""
+        rows = self.db.query(
+            """SELECT * FROM commands WHERE status IN (?, ?)
+               ORDER BY finished_at DESC LIMIT ?""",
+            (STATUS_DONE, STATUS_FAILED, limit),
+        )
+        return rows[::-1]
+
     def mark_running(self, command_id: str) -> None:
         self.db.execute(
             "UPDATE commands SET status = ? WHERE command_id = ?", (STATUS_RUNNING, command_id)
@@ -107,6 +116,10 @@ class EventRepository:
             row = self.db.one("SELECT seq FROM events WHERE event_id = ?", (event_id,))
             return int(row["seq"]) if row else -1
         return cur.lastrowid or -1
+
+    def last_seq(self) -> int:
+        row = self.db.one("SELECT MAX(seq) AS seq FROM events")
+        return int(row["seq"] or 0) if row else 0
 
     def unsynced(self, limit: int = 200) -> list[sqlite3.Row]:
         return self.db.query("SELECT * FROM events WHERE synced = 0 ORDER BY seq LIMIT ?", (limit,))

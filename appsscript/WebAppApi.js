@@ -198,6 +198,8 @@ function applyCommandUpdate_(store, update, now) {
   const finished = row.status === 'DONE' || row.status === 'FAILED';
   // A late CLAIMED/RUNNING must not reopen a finished command.
   if (finished && update.status !== 'DONE' && update.status !== 'FAILED') return;
+  // The agent reports again after a restart: nothing new, nothing to save.
+  if (row.status === update.status && (!update.error || update.error === row.reply)) return;
   const fields = { status: update.status, finished_at: now };
   if (update.error) fields.reply = update.error;
   store.set(row, fields);

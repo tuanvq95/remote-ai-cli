@@ -97,15 +97,14 @@ Chạy trước khi nhập mã vào All-in-One, trong lúc agent máy A đang ch
 
 Nếu Windows chặn script, chạy `powershell -ExecutionPolicy Bypass -File .\scripts\client-smoke.ps1 -Url ...`.
 
-Script hỏi `CLIENT_TOKEN` ở lời nhắc ẩn và tên một dự án (thêm `-Provider codex` để thử Codex). Nó tạo cuộc chat `Thử kết nối`, gửi cùng một tin hai lần để kiểm chống trùng, rồi chờ câu trả lời tối đa 3 phút. Dòng cuối là `PASS`, hoặc `FAIL` kèm lý do:
+Script hỏi `CLIENT_TOKEN` ở lời nhắc ẩn và tên một dự án (thêm `-Provider codex` để thử Codex). Nó tạo cuộc chat `Thử kết nối`, gửi cùng một tin hai lần để kiểm chống trùng, chờ câu trả lời tối đa 3 phút, rồi đóng cuộc chat đó. Dòng cuối là `PASS`, hoặc `FAIL` kèm lý do:
 
 | Lý do | Cách xử lý |
 | --- | --- |
-| `unauthorized` | Nhập nhầm mã (thường là `AGENT_TOKEN`), hoặc chưa tạo **New version** sau khi dán mã mới |
-| `unknown action: view` | Deployment còn chạy bản cũ: **Manage deployments → Edit → New version → Deploy** |
+| `unauthorized` | Nhập nhầm mã (thường là `AGENT_TOKEN`), hoặc deployment còn chạy bản cũ: **Manage deployments → Edit → New version → Deploy** |
 | `Web App không trả JSON` | Sai URL, hoặc **Who has access** chưa phải **Anyone** |
 | `Quá 180 giây, lệnh vẫn là PENDING` | Agent máy A chưa chạy |
-| `... not whitelisted` | Dự án không có trong `config.yaml` của máy A |
+| `Unknown project ...` hoặc `... not whitelisted` | Dự án không có trong `config.yaml` của máy A |
 
 Sau đó nhập URL và `CLIENT_TOKEN` trong phần cài đặt tab Claude của All-in-One.
 

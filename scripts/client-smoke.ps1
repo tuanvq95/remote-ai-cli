@@ -73,6 +73,7 @@ function Write-Average([string]$Label, [string]$Kind) {
 }
 
 $problem = ''
+$sent = $null
 try {
     $view = Invoke-Client @{ action = 'view'; session_id = ''; since = 0 }
     $contact = if ($view.last_contact) { $view.last_contact } else { 'chưa có' }
@@ -115,6 +116,13 @@ try {
     if ($status -notin 'DONE', 'FAILED') { $problem = "Quá $TimeoutSeconds giây, lệnh vẫn là $status. Máy A có đang chạy không?" }
 } catch {
     $problem = $_.Exception.Message
+}
+
+if ($sent) {
+    # Leaves no open chat on machine A
+    try {
+        $null = Invoke-Client @{ action = 'submit'; command_id = 'smoke-' + [guid]::NewGuid().ToString('N'); session_id = $sent.session_id; text = '/end' }
+    } catch { Write-Host ('Chưa đóng được cuộc chat thử: {0}' -f $_.Exception.Message) -ForegroundColor Yellow }
 }
 
 Write-Average 'view không đổi' 'unchanged'
