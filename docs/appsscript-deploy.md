@@ -6,11 +6,12 @@ Chạy một lần trên Google Sheet của bạn. Code nằm trong [appsscript/
 
 1. Tạo một Google Sheet riêng tư mới để kiểm thử. Sau khi nghiệm thu, có thể dùng lại các bước này cho Sheet cá nhân được chọn.
 2. Mở **Extensions → Apps Script**.
-3. Dùng **+ → Script** để tạo bảy file có tên tương ứng (`Config`, `DataStore`, `Commands`, `WebAppApi`, `OnEdit`, `Views`, `Setup`). Apps Script hiển thị đuôi `.gs`. Dán nội dung các file `.js` sau vào từng file tương ứng rồi lưu:
+3. Dùng **+ → Script** để tạo tám file có tên tương ứng (`Config`, `DataStore`, `Commands`, `WebAppApi`, `ClientApi`, `OnEdit`, `Views`, `Setup`). Apps Script hiển thị đuôi `.gs`. Dán nội dung các file `.js` sau vào từng file tương ứng rồi lưu:
    - `Config.js`
    - `DataStore.js`
    - `Commands.js`
    - `WebAppApi.js`
+   - `ClientApi.js`
    - `OnEdit.js`
    - `Views.js`
    - `Setup.js`
@@ -26,15 +27,17 @@ Chạy một lần trên Google Sheet của bạn. Code nằm trong [appsscript/
    Sau đó, mỗi lần agent máy A khởi động và kết nối được, bố cục tự được dựng/sửa
    lại (action `setup`). Bước tự động này không xóa sheet nào.
 3. Mở **Project Settings → Script properties**. `setupRai` lưu `SPREADSHEET_ID` của Sheet vừa tạo và sinh `AGENT_TOKEN` khi chưa có. Đối chiếu ID với phần giữa `/d/` và `/edit` trong URL của Sheet. Sao chép giá trị `AGENT_TOKEN` vào `.env` máy A ở dòng `RAI_AGENT_TOKEN`.
+4. `setupRai` cũng sinh `CLIENT_TOKEN` cho tab Claude trong All-in-One Messenger ở máy B. Mã này chỉ gửi lệnh và đọc hội thoại được (`submit`, `view`); `AGENT_TOKEN` chỉ dùng cho máy A (`sync`, `claim`, `setup`). Đừng dùng lẫn hai mã.
 
 Khi kiểm thử chuyển từ bản cũ, dùng bản sao có thể khôi phục trước khi chạy `setupRai`. Hành động này xóa các tab cũ mang tên `SESSION`, `Lệnh`, `Duyệt`.
 
 ### Nâng cấp bản đã deploy
 
-1. Thay nội dung **cả bảy file** `.js` trong Apps Script editor rồi lưu.
-2. Chạy `setupRai` trong editor. Lịch sử, ghi chú và lệnh mẫu được giữ; bố cục được dựng lại (lệnh mẫu chuyển lên dòng 5).
-3. **Deploy → Manage deployments → Edit → New version → Deploy**.
-4. Khởi động lại agent ở máy A để gửi danh sách dự án cho dropdown.
+1. Sao lưu Sheet: **File → Make a copy**.
+2. Thay nội dung **cả tám file** `.js` trong Apps Script editor rồi lưu. Bản cũ chưa có `ClientApi`, tạo thêm bằng **+ → Script**.
+3. Chạy `setupRai` trong editor. Lịch sử, ghi chú và lệnh mẫu được giữ; bố cục được dựng lại (lệnh mẫu chuyển lên dòng 5). `CLIENT_TOKEN` được sinh nếu chưa có, `AGENT_TOKEN` giữ nguyên.
+4. **Deploy → Manage deployments → Edit → New version → Deploy**.
+5. Cập nhật mã ở máy A rồi khởi động lại agent để gửi danh sách dự án cho dropdown.
 
 ## 3. Deploy Web App
 
@@ -84,9 +87,33 @@ Nếu trả `spreadsheet not configured`, chạy `setupRai` trong editor rồi k
 3. Gõ một prompt khi chưa có session → trạng thái `lỗi`, có hướng dẫn.
 4. Khi agent máy A hiện heartbeat, gõ `/projects` để kiểm lệnh đi qua Web App và agent. Chọn một dự án trong danh sách, dùng `/new <dự-án> claude` hoặc `/new <dự-án> codex`, rồi gửi `Chỉ trả lời RAI_SMOKE_OK`. Xác nhận prompt về trạng thái `xong` và thấy câu trả lời cùng session. [Hướng dẫn sử dụng](user-guide.md#2-workflow)
 
+## 6. Thử từ máy B (tab Claude)
+
+Chạy trước khi nhập mã vào All-in-One, trong lúc agent máy A đang chạy:
+
+```powershell
+.\scripts\client-smoke.ps1 -Url https://script.google.com/macros/s/.../exec
+```
+
+Nếu Windows chặn script, chạy `powershell -ExecutionPolicy Bypass -File .\scripts\client-smoke.ps1 -Url ...`.
+
+Script hỏi `CLIENT_TOKEN` ở lời nhắc ẩn và tên một dự án (thêm `-Provider codex` để thử Codex). Nó tạo cuộc chat `Thử kết nối`, gửi cùng một tin hai lần để kiểm chống trùng, rồi chờ câu trả lời tối đa 3 phút. Dòng cuối là `PASS`, hoặc `FAIL` kèm lý do:
+
+| Lý do | Cách xử lý |
+| --- | --- |
+| `unauthorized` | Nhập nhầm mã (thường là `AGENT_TOKEN`), hoặc chưa tạo **New version** sau khi dán mã mới |
+| `unknown action: view` | Deployment còn chạy bản cũ: **Manage deployments → Edit → New version → Deploy** |
+| `Web App không trả JSON` | Sai URL, hoặc **Who has access** chưa phải **Anyone** |
+| `Quá 180 giây, lệnh vẫn là PENDING` | Agent máy A chưa chạy |
+| `... not whitelisted` | Dự án không có trong `config.yaml` của máy A |
+
+Sau đó nhập URL và `CLIENT_TOKEN` trong phần cài đặt tab Claude của All-in-One.
+
 ## Ghi chú
 
-- Token chỉ nằm trong Script Properties + `.env` máy A; không có trong sheet, URL hay git.
-- Muốn đổi token: xóa property `AGENT_TOKEN` trong Script Properties, chạy lại
-  `setupRai` từ editor, rồi cập nhật `.env`.
+- `AGENT_TOKEN` chỉ nằm trong Script Properties và `.env` máy A. `CLIENT_TOKEN` chỉ nằm
+  trong Script Properties và cài đặt All-in-One máy B (đã mã hóa). Không mã nào có trong
+  sheet, URL hay git.
+- Muốn đổi mã: xóa property tương ứng trong Script Properties, chạy lại `setupRai` từ
+  editor, rồi cập nhật `.env` (máy A) hoặc cài đặt All-in-One (máy B).
 - Mọi thao tác ghi đi qua `LockService`; dòng định danh bằng `row_id`, không dùng số dòng.

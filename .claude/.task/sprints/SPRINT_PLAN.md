@@ -177,12 +177,12 @@ Kết quả đối chiếu 2026-12-30, **chỉ đọc code, chưa chạy CLI th�
 Thiết kế: [design-aio-chat.md](../design-aio-chat.md). Task chi tiết: [PLAN_S9_S13.md](PLAN_S9_S13.md) (repo này) và `docs/plans/2027-01-01-claude-tab.md` (repo All_Messenger).
 
 **S9 – Cổng cho máy B** (remote-ai-cli)
-- [ ] S9-1 Mã riêng cho máy B
-- [ ] S9-2 `view`: đọc hội thoại theo phần thay đổi
-- [ ] S9-3 `submit`: gửi lệnh, chống trùng, duyệt đúng yêu cầu
-- [ ] S9-4 Lệnh không treo sau khi máy A khởi động lại
-- [ ] S9-5 Hướng dẫn deploy và script gửi thử
-- [ ] S9-6 Chạy thật *(cần bạn)*
+- [x] S9-1 Mã riêng cho máy B
+- [x] S9-2 `view`: đọc hội thoại theo phần thay đổi
+- [x] S9-3 `submit`: gửi lệnh, chống trùng, duyệt đúng yêu cầu
+- [x] S9-4 Lệnh không treo sau khi máy A khởi động lại
+- [x] S9-5 Hướng dẫn deploy và script gửi thử
+- [ ] S9-6 Chạy thật *(cần bạn)* · S9-1…S9-5 xong 2027-01-01, mới chạy trên bản giả lập Apps Script. Ghi thời gian trung bình của `view` không đổi / có đổi vào đây: … / …
 
 **S10 – Cài đặt và nền của tab** (All_Messenger)
 - [ ] S10-1 Nút thông báo theo từng web, mặc định tắt
