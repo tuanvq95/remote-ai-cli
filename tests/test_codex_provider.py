@@ -168,6 +168,36 @@ def test_approval_server_request_flows_to_callback() -> None:
     assert handle.status == ProviderStatus.PENDING_APPROVAL
 
 
+def asked(server: _CodexServer, events: list[ProviderEvent], method: str, **params: object) -> str:
+    params = {"threadId": "thread-1", "turnId": "t1", "itemId": "i9", **params}
+    server._dispatch({"id": 77, "method": f"item/{method}/requestApproval", "params": params})
+    return events[-1].text
+
+
+def test_a_cut_in_a_request_is_announced() -> None:
+    server, _handle, events = make_server()
+    command = "echo " + "a" * 1000 + " && rm -rf build"
+    assert command in asked(server, events, "commandExecution", command=command)
+    text = asked(server, events, "commandExecution", command="x" * 5000)
+    assert len(text) < 3100 and "đã cắt" in text
+
+
+def test_a_file_change_request_names_every_file() -> None:
+    server, _handle, events = make_server()
+    paths = [f"src/{i}.py" for i in range(12)]
+    item = {"id": "i9", "type": "fileChange", "changes": [{"path": p} for p in paths]}
+    server._dispatch({"method": "item/started", "params": {"threadId": "thread-1", "item": item}})
+    text = asked(server, events, "fileChange", reason="cần sửa", grantRoot="D:/other")
+    assert all(p in text for p in [*paths, "cần sửa", "D:/other"])
+
+
+def test_a_permission_request_shows_what_is_granted() -> None:
+    server, _handle, events = make_server()
+    permissions = {"network": {"enabled": True}}
+    text = asked(server, events, "permissions", reason="tải gói", permissions=permissions)
+    assert '"network"' in text and "tải gói" in text
+
+
 def test_unknown_server_request_gets_empty_result() -> None:
     server, _handle, events = make_server()
     sent: list[dict] = []

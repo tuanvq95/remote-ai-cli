@@ -31,10 +31,12 @@ from contextlib import suppress
 from typing import Any
 
 from remote_ai_cli.providers.base import (
+    MAX_REQUEST_CHARS,
     EventCallback,
     ProviderEvent,
     ProviderSession,
     ProviderStatus,
+    clip,
 )
 from remote_ai_cli.providers.process import StderrTail, stop_process
 
@@ -43,7 +45,6 @@ logger = logging.getLogger(__name__)
 DEFAULT_STARTUP_TIMEOUT = 15.0
 
 # Room for what the user must read before approving (the sheet keeps 4000).
-MAX_REQUEST_CHARS = 3000
 MAX_PREVIEW_CHARS = 500
 
 
@@ -78,12 +79,6 @@ def _interrupt_request(request_id: str) -> dict[str, Any]:
     }
 
 
-def _clip(text: str, limit: int) -> str:
-    if len(text) <= limit:
-        return text
-    return f"{text[:limit]}… (đã cắt {len(text) - limit} ký tự)"
-
-
 def _describe_request(tool: str, tool_input: dict[str, Any]) -> str:
     """What the user is asked to allow. A cut is always announced."""
     if tool in ("Bash", "PowerShell"):
@@ -95,11 +90,11 @@ def _describe_request(tool: str, tool_input: dict[str, Any]) -> str:
             lines.append("(thay tất cả chỗ khớp)")
         for key, label in (("old_string", "- "), ("new_string", "+ "), ("content", "+ ")):
             if tool_input.get(key):
-                lines.append(label + _clip(str(tool_input[key]), MAX_PREVIEW_CHARS))
+                lines.append(label + clip(str(tool_input[key]), MAX_PREVIEW_CHARS))
         body = "\n".join(lines)
     else:
         body = json.dumps(tool_input, ensure_ascii=False)
-    return _clip(f"{tool}: {body}", MAX_REQUEST_CHARS)
+    return clip(f"{tool}: {body}", MAX_REQUEST_CHARS)
 
 
 def _one_line(tool: str, tool_input: dict[str, Any]) -> str:
@@ -111,7 +106,7 @@ def _one_line(tool: str, tool_input: dict[str, Any]) -> str:
     else:
         value = str(tool_input.get("description") or "")
     first, _, rest = value.partition("\n")
-    return f"▸ {tool}: {_clip(first, 200)}" + (" …" if rest else "")
+    return f"▸ {tool}: {clip(first, 200)}" + (" …" if rest else "")
 
 
 def _control_response(request_id: str, response: dict[str, Any]) -> dict[str, Any]:

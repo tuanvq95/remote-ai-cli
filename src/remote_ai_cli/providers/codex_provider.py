@@ -33,10 +33,12 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from remote_ai_cli.providers.base import (
+    MAX_REQUEST_CHARS,
     EventCallback,
     ProviderEvent,
     ProviderSession,
     ProviderStatus,
+    clip,
 )
 from remote_ai_cli.providers.process import StderrTail, stop_process
 
@@ -87,6 +89,8 @@ class _SessionEntry:
     default_model: str = ""
     context_tokens: int = 0
     context_window: int = 0
+    # itemId -> files of a change that has started; its approval request does not name them.
+    changed_files: dict[str, list[str]] = field(default_factory=dict)
 
 
 class CodexProvider:
@@ -595,17 +599,30 @@ class _CodexServer:
             return
         handle = entry.handle
         handle.status = ProviderStatus.PENDING_APPROVAL
-        command = str(params.get("command") or params.get("reason") or method)
+        detail = self._describe_request(entry, method, params)
         self._invoke(
             entry,
             ProviderEvent(
                 kind="approval_request",
-                text=f"[approval] {APPROVAL_METHODS[method]}: {command[:500]}",
+                text=clip(f"[approval] {APPROVAL_METHODS[method]}: {detail}", MAX_REQUEST_CHARS),
                 approval_id=str(req_id),
                 approval_kind=APPROVAL_METHODS[method],
                 approval_payload={k: v for k, v in params.items()},
             ),
         )
+
+    @staticmethod
+    def _describe_request(entry: _SessionEntry, method: str, params: dict[str, Any]) -> str:
+        """What the user is asked to allow."""
+        lines = [str(params.get("command") or "")]
+        lines += entry.changed_files.get(str(params.get("itemId") or ""), [])
+        if params.get("grantRoot"):
+            lines.append(f"Cho phép ghi vào: {params['grantRoot']}")
+        if params.get("permissions"):
+            lines.append(json.dumps(params["permissions"], ensure_ascii=False))
+        if params.get("reason"):
+            lines.append(f"Lý do: {params['reason']}")
+        return "\n".join(line for line in lines if line) or method
 
     def _entry_for_thread(self, thread_id: str) -> _SessionEntry | None:
         with self._sessions_lock:
@@ -648,7 +665,14 @@ class _CodexServer:
             usage = params.get("tokenUsage") or {}
             entry.context_tokens = int((usage.get("last") or {}).get("totalTokens") or 0)
             entry.context_window = int(usage.get("modelContextWindow") or 0)
+        elif method == "item/started":
+            item = params.get("item") or {}
+            if item.get("type") == "fileChange":
+                entry.changed_files[str(item.get("id"))] = [
+                    str(c.get("path")) for c in item.get("changes") or []
+                ]
         elif method == "item/completed":
+            entry.changed_files.pop(str((params.get("item") or {}).get("id")), None)
             self._handle_item_completed(entry, params.get("item") or {})
         elif method == "turn/completed":
             turn = params.get("turn") or {}
