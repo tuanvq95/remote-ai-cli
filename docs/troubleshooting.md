@@ -29,6 +29,7 @@ Dò theo triệu chứng → nguyên nhân → cách sửa. Bắt đầu từ
 | Session `ERROR` sau restart | Process AI chết khi agent restart | `/resume` (giữ context qua provider_session_id) hoặc `/end` + `/new` |
 | Prompt treo ở `RUNNING` | Turn AI đang chạy thật | `/stop` để ngắt; nếu vẫn treo: `/end` rồi `/new` |
 | `Unknown project` | Dự án không có trong `config.yaml` | Thêm vào `agent.projects`, restart agent |
+| `AI Server chưa cài hoặc chưa bật codex` (hoặc `claude`) | Không tìm thấy CLI khi agent khởi động, hoặc `enabled: false` | Cài CLI hoặc điền `agent.<tên>.exe`, kiểm tra `enabled` trong `config.yaml`, rồi restart agent |
 | Không tạo được session mới | Đủ `max_sessions` | `/end` session cũ hoặc tăng `agent.max_sessions` |
 
 ## Lệnh / approval

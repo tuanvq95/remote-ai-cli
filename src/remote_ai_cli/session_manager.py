@@ -131,9 +131,8 @@ class SessionManager:
         project row only — payload cannot point it elsewhere."""
         payload = payload or {}
         if provider not in self.providers:
-            raise SessionError(
-                f"Unknown provider {provider!r}. Available: {sorted(self.providers)}"
-            )
+            available = ", ".join(sorted(self.providers)) or "không có"
+            raise SessionError(f"AI Server chưa cài hoặc chưa bật {provider}. Đang có: {available}")
         proj = self.db.one(
             "SELECT * FROM projects WHERE project_id = ? AND host_id = ?",
             (project_id, self.cfg.host.id),

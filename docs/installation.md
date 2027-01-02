@@ -35,7 +35,7 @@ RAI_AGENT_TOKEN=<AGENT_TOKEN trong Script properties>
 
 - `host.id` — id duy nhất của AI Server
 - `agent.projects` — whitelist dự án (nguồn duy nhất; sheet không thêm được)
-- `agent.claude` / `agent.codex` — exe, permission_mode, approval_policy
+- `agent.claude` / `agent.codex` — exe, permission_mode, approval_policy. CLI nào chưa cài thì agent bỏ qua và ghi cảnh báo trong log
 - `polling.*` — chu kỳ poll thích ứng (busy 4s / idle 25s / deep-idle 60s)
 
 ## 3. Vận hành

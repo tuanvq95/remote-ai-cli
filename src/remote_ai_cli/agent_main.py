@@ -26,29 +26,38 @@ logger = logging.getLogger(__name__)
 
 
 def build_providers(cfg: AppConfig) -> dict[str, SessionProvider]:
-    """Instantiate enabled provider adapters (M06: claude, M07: codex)."""
+    """Instantiate enabled provider adapters (M06: claude, M07: codex).
+
+    A CLI that is not installed is left out, so the other one still works.
+    """
     providers: dict[str, SessionProvider] = {}
     cc = cfg.agent.claude
     if cc.enabled:
         from remote_ai_cli.providers.claude_provider import ClaudeProvider
 
-        providers["claude"] = ClaudeProvider(
-            claude_exe=cc.exe or None,
-            permission_mode=cc.permission_mode,
-            allowed_tools=cc.allowed_tools,
-            startup_timeout=cc.startup_timeout_seconds,
-        )
+        try:
+            providers["claude"] = ClaudeProvider(
+                claude_exe=cc.exe or None,
+                permission_mode=cc.permission_mode,
+                allowed_tools=cc.allowed_tools,
+                startup_timeout=cc.startup_timeout_seconds,
+            )
+        except FileNotFoundError as exc:
+            logger.warning("Claude is not available: %s", exc)
     cx = cfg.agent.codex
     if cx.enabled:
         from remote_ai_cli.providers.codex_provider import CodexProvider
 
-        providers["codex"] = CodexProvider(
-            codex_exe=cx.exe or None,
-            approval_policy=cx.approval_policy,
-            sandbox=cx.sandbox,
-            model=cx.model,
-            startup_timeout=cx.startup_timeout_seconds,
-        )
+        try:
+            providers["codex"] = CodexProvider(
+                codex_exe=cx.exe or None,
+                approval_policy=cx.approval_policy,
+                sandbox=cx.sandbox,
+                model=cx.model,
+                startup_timeout=cx.startup_timeout_seconds,
+            )
+        except FileNotFoundError as exc:
+            logger.warning("Codex is not available: %s", exc)
     return providers
 
 

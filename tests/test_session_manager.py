@@ -157,7 +157,7 @@ def test_create_non_whitelisted_project_rejected(db, events) -> None:
 
 def test_create_unknown_provider_rejected(db, allowed_project, events) -> None:
     mgr, _prov = make_manager(db, events)
-    with pytest.raises(SessionError, match="Unknown provider"):
+    with pytest.raises(SessionError, match=r"gpt5.*Đang có: claude"):
         mgr.create("proj-a", "gpt5")
 
 
