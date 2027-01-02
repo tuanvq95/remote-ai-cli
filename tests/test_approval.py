@@ -24,7 +24,7 @@ from remote_ai_cli.config import (
 )
 from remote_ai_cli.db import Database
 from remote_ai_cli.providers.base import ProviderSession, ProviderStatus
-from remote_ai_cli.repositories import STATUS_DONE, STATUS_FAILED
+from remote_ai_cli.repositories import STATUS_FAILED, STATUS_RUNNING
 from remote_ai_cli.session_manager import SessionManager
 from remote_ai_cli.transport import RemoteCommand
 
@@ -206,7 +206,7 @@ def test_sensitive_action_approved_executes(tmp_path: Path) -> None:
     core.approvals.decide(aid, "APPROVED")
     assert core.resume_pending_approvals() == 1
     row = db.one("SELECT status FROM commands WHERE command_id = 'c-ok'")
-    assert row is not None and row["status"] == STATUS_DONE
+    assert row is not None and row["status"] == STATUS_RUNNING
     assert any(call[0] == "prompt" for call in provider.calls)
 
 
@@ -218,12 +218,12 @@ def test_non_sensitive_action_needs_no_approval(tmp_path: Path) -> None:
 
 
 def test_approve_command_action_updates_approval(tmp_path: Path) -> None:
-    """APPROVE command from machine B decides a pending command-level approval."""
+    """APPROVE command from the client decides a pending command-level approval."""
     cfg = make_cfg(approve_actions=["TERMINATE"])
     core, db, _sheets = make_core(tmp_path, [], cfg)
     aid = core.approvals.create_request("s1", "cmd-x", "TERMINATE", "detail")
 
-    # Machine B sends APPROVE with approval_id in payload.
+    # The client sends APPROVE with approval_id in payload.
     from remote_ai_cli.repositories import CommandRepository
 
     repo = CommandRepository(db)

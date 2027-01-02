@@ -4,7 +4,7 @@ Commands, output, sessions and
 heartbeat go through the Apps Script Web App (doPost), never through the
 Google Sheets API. The Sheet sends approval decisions with an explicit request ID.
 
-Command mapping (machine B rows -> agent actions):
+Command mapping (client rows -> agent actions):
   typed text not starting with "/"        -> SEND_PROMPT {prompt}
   "/new <project> <provider> [title]"     -> CREATE_SESSION
   "/stop" "/end" "/resume" "/status" "/mode" "/open" "/help"
@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
@@ -76,7 +77,7 @@ def classify_typed(text: str) -> tuple[str, dict[str, Any]]:
 
 
 def _age(created: Any, now: Any) -> float:
-    """Seconds between two server timestamps, so machine A's clock is irrelevant."""
+    """Seconds between two server timestamps, so the AI server's clock is irrelevant."""
     try:
         delta = datetime.fromisoformat(str(now)) - datetime.fromisoformat(str(created))
     except (ValueError, TypeError):
@@ -258,7 +259,7 @@ class AppsScriptTransport:
 
     # --- flush (called by AgentCore loop) --------------------------------------------------------
 
-    def flush_pending(self) -> None:
+    def flush_pending(self, send_output: Callable[[], bool] | None = None) -> None:
         """Ship accumulated command/session/approval mirrors in one sync."""
         with self._lock:
             command_updates = self._pending_command_updates
@@ -272,6 +273,8 @@ class AppsScriptTransport:
         if not (command_updates or sessions or approvals) and projects is None:
             return
         try:
+            if send_output is not None and not send_output():
+                raise AppsScriptError("output not sent yet")
             self.client.sync(
                 command_updates=command_updates,
                 sessions=list(sessions.values()),

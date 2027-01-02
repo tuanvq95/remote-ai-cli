@@ -1,4 +1,4 @@
-"""AppsScriptClient (S3): the machine-A side of the Apps Script Web App API.
+"""AppsScriptClient (S3): the AI-server side of the Apps Script Web App API.
 
 One POST per request (S3-1):
 - redirect followed (Apps Script 302s POST -> GET on the redirect target)

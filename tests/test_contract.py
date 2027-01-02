@@ -7,174 +7,19 @@ faked. Skipped when Node is not installed.
 from __future__ import annotations
 
 import json
-import shutil
-import subprocess
 from pathlib import Path
-from typing import Any
 
 import pytest
 
+from contract_env import CONTENT, NODE, NOTE, REPLY, STATUS, Bridge, Env
 from remote_ai_cli.agent_core import AgentCore
 from remote_ai_cli.approval_manager import STATUS_APPROVED, STATUS_RESPONSE_UNCONFIRMED
-from remote_ai_cli.apps_script_client import AppsScriptClient, AppsScriptError
-from remote_ai_cli.config import AgentConfig, AppConfig
-from remote_ai_cli.db import Database
+from remote_ai_cli.config import AgentConfig
 from remote_ai_cli.projects import ProjectRegistry
-from remote_ai_cli.providers.base import ProviderEvent, ProviderSession, ProviderStatus
-from remote_ai_cli.session_manager import SessionManager, attach_approval_recorder
+from remote_ai_cli.providers.base import ProviderEvent, ProviderStatus
 from remote_ai_cli.transport_apps_script import AppsScriptTransport
 
-NODE = shutil.which("node")
 pytestmark = pytest.mark.skipif(NODE is None, reason="node is not installed")
-
-CONTENT, STATUS, REPLY, NOTE = 0, 1, 2, 3
-
-
-class Bridge:
-    def __init__(self) -> None:
-        assert NODE is not None
-        self.proc = subprocess.Popen(
-            [NODE, str(Path(__file__).with_name("appsscript_bridge.mjs"))],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            encoding="utf-8",
-        )
-
-    def call(self, op: str, **args: Any) -> Any:
-        assert self.proc.stdin and self.proc.stdout
-        self.proc.stdin.write(json.dumps({"op": op, **args}) + "\n")
-        self.proc.stdin.flush()
-        reply = json.loads(self.proc.stdout.readline())
-        assert "error" not in reply, reply["error"]
-        return reply["ok"]
-
-    def close(self) -> None:
-        self.proc.terminate()
-        self.proc.wait(timeout=10)
-
-
-class BridgeClient(AppsScriptClient):
-    def __init__(self, bridge: Bridge) -> None:
-        super().__init__(url="bridge", token="unused", host_id="h1")
-        self.bridge = bridge
-        self.offline = False
-
-    def _post(self, body: dict[str, Any]) -> dict[str, Any]:
-        if self.offline:
-            raise AppsScriptError("offline")
-        data: dict[str, Any] = self.bridge.call("post", body=body)
-        assert data["success"], data
-        return data
-
-
-class FakeProvider:
-    def __init__(self, name: str) -> None:
-        self.name = name
-        self.calls: list[tuple[str, ...]] = []
-        self.handles: dict[str, ProviderSession] = {}
-        self.callbacks: dict[str, Any] = {}
-
-    def start(
-        self, session_id: str, cwd: str, resume: str | None = None, mode: str = ""
-    ) -> ProviderSession:
-        self.calls.append(("start", session_id, mode))
-        handle = ProviderSession(session_id=session_id, provider=self.name, cwd=cwd)
-        handle.status = ProviderStatus.IDLE
-        handle.provider_session_id = resume or f"p-{session_id}"
-        self.handles[session_id] = handle
-        return handle
-
-    def on_event(self, session: ProviderSession, callback: Any) -> None:
-        self.callbacks[session.session_id] = callback
-
-    def send_prompt(self, session: ProviderSession, prompt: str) -> None:
-        self.calls.append(("prompt", session.session_id, prompt))
-        session.status = ProviderStatus.RUNNING
-
-    def interrupt(self, session: ProviderSession) -> None:
-        self.calls.append(("interrupt", session.session_id))
-
-    def close(self, session: ProviderSession) -> None:
-        self.calls.append(("close", session.session_id))
-        session.status = ProviderStatus.CLOSED
-
-    def resolve_approval(self, session: ProviderSession, approval_id: str, approve: bool) -> None:
-        self.calls.append(("approval", approval_id, str(approve)))
-        session.status = ProviderStatus.RUNNING
-
-    # --- test drivers ---------------------------------------------------------
-
-    def emit(self, session_id: str, event: ProviderEvent) -> None:
-        self.callbacks[session_id](self.handles[session_id], event)
-
-    def finish(self, session_id: str, text: str) -> None:
-        self.emit(session_id, ProviderEvent(kind="text", text=text))
-        self.handles[session_id].status = ProviderStatus.IDLE
-        self.emit(session_id, ProviderEvent(kind="result", text=text, is_result=True))
-
-
-class Env:
-    def __init__(self, tmp_path: Path, bridge: Bridge, **agent: Any) -> None:
-        cfg = AppConfig.model_validate(
-            {
-                "host": {"id": "h1"},
-                "polling": {},
-                "logging": {},
-                "agent": AgentConfig(
-                    projects=[{"project_id": "proj-a", "working_dir": str(tmp_path)}], **agent
-                ),
-            }
-        )
-        self.bridge = bridge
-        self.db = Database(tmp_path / "agent.sqlite")
-        ProjectRegistry(cfg, self.db).sync()
-        self.client = BridgeClient(bridge)
-        self.transport = AppsScriptTransport(self.client, "h1")
-        self.core = AgentCore(cfg, self.transport, self.db)
-        self.claude = FakeProvider("claude")
-        self.manager = SessionManager(
-            cfg, self.db, {"claude": self.claude}, on_event=self.core.emit_event
-        )
-        self.core.manager = self.manager
-        attach_approval_recorder(self.manager, self.core.record_provider_approval)
-        self.manager.on_turn_end = self.core.finish_turn
-
-    def type(self, *lines: str) -> None:
-        for line in lines:
-            self.bridge.call("type", text=line)
-
-    def tick(self) -> None:
-        """One agent loop iteration: poll, run, ship output and state."""
-        self.core.poll_once()
-        self.core.resume_pending_approvals()
-        self.core.flush_output_once()
-        self.core._flush_transport()
-
-    def view(self) -> dict[str, Any]:
-        view: dict[str, Any] = self.bridge.call("view")
-        return view
-
-    def row(self, content: str) -> list[str]:
-        for line in self.view()["history"]:
-            if line[CONTENT] == content:
-                return list(line)
-        raise AssertionError(f"{content!r} not in {self.view()['history']}")
-
-    def session_id(self, index: int = 0) -> str:
-        rows = self.db.query("SELECT session_id FROM sessions ORDER BY rowid")
-        return str(rows[index]["session_id"])
-
-
-@pytest.fixture
-def bridge() -> Any:
-    b = Bridge()
-    yield b
-    b.close()
-
-
-@pytest.fixture
-def env(tmp_path: Path, bridge: Bridge) -> Env:
-    return Env(tmp_path, bridge)
 
 
 def test_single_visible_sheet(env: Env) -> None:
@@ -205,7 +50,7 @@ def test_new_then_prompt_round_trip(env: Env) -> None:
     env.tick()
     assert env.row("xin chao")[STATUS:NOTE] == ["xong", "chao ban"]
     assert env.view()["sessions"] == [["> 1", "api", "claude", "rảnh"]]
-    assert "Giờ máy A" in env.view()["header"]
+    assert "Giờ AI Server" in env.view()["header"]
 
 
 def test_open_session_is_the_target(env: Env) -> None:
@@ -591,7 +436,8 @@ def test_bare_confirmation_cannot_approve_request(env: Env) -> None:
     assert env.row("/ok")[STATUS] == "lỗi"
 
 
-def test_approval_id_must_come_from_the_edit_event(env: Env) -> None:
+def test_a_pasted_confirmation_is_accepted(env: Env) -> None:
+    """Sheets sends no value with the edit event of a pasted line."""
     env.type("/new proj-a claude", "viec")
     env.tick()
     approval_id = waiting(env, "r1", "Read: a.txt")
@@ -599,8 +445,8 @@ def test_approval_id_must_come_from_the_edit_event(env: Env) -> None:
     confirmation = f"/ok {approval_id}"
     env.bridge.call("type", text=confirmation, omitEventValue=True)
     env.tick()
-    assert answered(env) == []
-    assert env.row(confirmation)[STATUS] == "lỗi"
+    assert answered(env) == ["r1"]
+    assert env.row(confirmation)[STATUS] == "xong"
 
 
 def test_ok_follows_the_request_that_was_shown(env: Env) -> None:
@@ -613,7 +459,7 @@ def test_ok_follows_the_request_that_was_shown(env: Env) -> None:
     confirmation = f"/ok {first_id}"
     env.type(confirmation)  # the sheet queues r1 ...
     env.claude.emit(env.session_id(), ProviderEvent("approval_cancelled", "", approval_id="r1"))
-    env.tick()  # ... which is gone by the time machine A reads the line
+    env.tick()  # ... which is gone by the time the AI server reads the line
     assert answered(env) == []
     assert "hết hiệu lực" in env.row(confirmation)[REPLY]
 
@@ -733,3 +579,37 @@ def test_cli_command_is_answered_on_its_own_line(env: Env, typed: str) -> None:
     env.claude.finish(env.session_id(), "tra loi")
     env.tick()
     assert env.row(typed)[STATUS:NOTE] == ["xong", "tra loi"]
+
+
+def test_approval_id_is_short_enough_to_type(env: Env) -> None:
+    env.type("/new proj-a claude", "viec")
+    env.tick()
+    assert len(waiting(env, "r1", "Read: a.txt")) == 6
+
+
+def test_clear_of_a_closed_session_respects_the_limit(env: Env) -> None:
+    env.manager.max_sessions = 1
+    env.type("/new proj-a claude a", "/end")
+    env.tick()
+    env.type("/new proj-a claude b")
+    env.tick()
+    env.type("/open 1", "/clear")
+    env.tick()
+    assert env.row("/clear")[STATUS] == "lỗi"
+    assert [r["status"] for r in env.db.query("SELECT status FROM sessions")] == ["CLOSED", "IDLE"]
+
+
+def test_failed_clear_keeps_the_conversation(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    env.type("/new proj-a claude a")
+    env.tick()
+
+    def broken(*_: object, **__: object) -> None:
+        raise RuntimeError("no CLI")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(env.claude, "start", broken)
+        env.type("/clear")
+        env.tick()
+    assert env.row("/clear")[STATUS] == "lỗi"
+    row = env.db.one("SELECT provider_session_id FROM sessions")
+    assert row is not None and row["provider_session_id"] == f"p-{env.session_id()}"

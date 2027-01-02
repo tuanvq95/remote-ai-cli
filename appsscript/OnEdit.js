@@ -1,5 +1,5 @@
 /**
- * OnEdit.js — machine B input path: the two pickers, the input box and the
+ * OnEdit.js — input on the sheet: the two pickers, the input box and the
  * "Ghi chú" column.
  * Every other edit is ignored (the next render restores derived cells).
  */
@@ -17,8 +17,8 @@ function onEdit(e) {
 }
 
 function onInput_(e, sheet) {
-  const hasEditValue = e.value !== undefined && e.value !== null;
-  const value = hasEditValue ? e.value : e.range.getValue();
+  // Sheets sends no e.value for a pasted line.
+  const value = e.value !== undefined && e.value !== null ? e.value : e.range.getValue();
   const text = String(value === null || value === undefined ? '' : value).trim();
   if (!text) return;
 
@@ -31,7 +31,7 @@ function onInput_(e, sheet) {
     if (last.text === text && now - last.at < 2000) return;
     props.setProperty('last_input', JSON.stringify({ text: text, at: now }));
 
-    submitCommand_(store, text, readTemplates_(sheet), hasEditValue);
+    submitCommand_(store, text, readTemplates_(sheet), { openSession: getOpenSession_() });
     renderAll_(e.source, store);
   });
   // Cleared only after the command is stored, so nothing typed is ever lost.

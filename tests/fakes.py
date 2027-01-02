@@ -72,7 +72,7 @@ class FakeTransport:
     def mirror_projects(self, projects: list[dict[str, str]]) -> None:
         pass
 
-    def flush_pending(self) -> None:
+    def flush_pending(self, send_output: Any = None) -> None:
         pass
 
     def health_check(self) -> bool:

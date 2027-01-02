@@ -179,6 +179,13 @@ class Database:
         rows = self.query(sql, params)
         return rows[0] if rows else None
 
+    def set_meta(self, key: str, value: str) -> None:
+        self.execute("INSERT OR REPLACE INTO schema_meta (key, value) VALUES (?, ?)", (key, value))
+
+    def get_meta(self, key: str) -> str:
+        row = self.one("SELECT value FROM schema_meta WHERE key = ?", (key,))
+        return str(row["value"]) if row else ""
+
     def close(self) -> None:
         self._conn.close()
 

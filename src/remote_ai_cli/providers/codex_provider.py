@@ -767,10 +767,13 @@ class _CodexServer:
         detail = _approval_description(kind, params, entry.approval_items.get(key, {}))
         if not detail or len(detail) > MAX_APPROVAL_DETAIL:
             self._send_approval_answer(msg, False)
-            self._invoke(
-                entry,
-                ProviderEvent(kind="tool", text="Codex tự từ chối vì thiếu chi tiết để duyệt."),
+            why = (
+                f"dài hơn {MAX_APPROVAL_DETAIL} ký tự nên không hiện đủ để duyệt. "
+                "Nhờ Codex chia nhỏ rồi làm lại."
+                if detail
+                else "thiếu chi tiết để duyệt."
             )
+            self._invoke(entry, ProviderEvent(kind="tool", text=f"✗ Đã tự từ chối yêu cầu: {why}"))
             return
         handle = entry.handle
         with self._sessions_lock:

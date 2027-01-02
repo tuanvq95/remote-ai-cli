@@ -36,7 +36,8 @@ function setupRai() {
     if (blank && blank.getLastRow() === 0) ss.deleteSheet(blank);
   });
   PropertiesService.getScriptProperties().setProperty(SPREADSHEET_ID_PROPERTY, ss.getId());
-  ensureToken_();
+  ensureToken_('AGENT_TOKEN');
+  ensureToken_('CLIENT_TOKEN');
 }
 
 /**
@@ -45,6 +46,7 @@ function setupRai() {
  */
 function applyLayout_(ss) {
   const data = getDataSheet(ss);
+  ensureColumns_(data, MAIN_HEADERS.length);
   data.getRange(1, 1, 1, MAIN_HEADERS.length).setValues([MAIN_HEADERS.slice()]);
 
   const ui = ss.getSheetByName(UI_SHEET) || ss.insertSheet(UI_SHEET, 0);
@@ -53,10 +55,7 @@ function applyLayout_(ss) {
   data.hideSheet();
 
   ensureRows_(ui, SAMPLE_HEADER_ROW + 1);
-  const columns = ui.getMaxColumns();
-  if (columns < UI_COLUMN_WIDTHS.length) {
-    ui.insertColumnsAfter(columns, UI_COLUMN_WIDTHS.length - columns);
-  }
+  ensureColumns_(ui, UI_COLUMN_WIDTHS.length);
   // merge() below throws when it cuts through a merge made by hand.
   ui.getRange(1, 1, ui.getMaxRows(), ui.getMaxColumns()).breakApart();
   ui.showColumns(1, UI_COLUMN_WIDTHS.length);
@@ -89,6 +88,9 @@ function applyLayout_(ss) {
   ['B1:D1', 'B2:D2', 'F3:J3'].forEach(function (a1) {
     ui.getRange(a1).merge();
   });
+
+  // Pickers: plain text, so a project named "01" or "1-2" stays as it is.
+  ui.getRange('B1:D2').setNumberFormat('@');
 
   // Input box: plain text so "=..." is never evaluated as a formula.
   ui.getRange('F2:J2').merge().setNumberFormat('@');
@@ -140,12 +142,13 @@ function takeSamples_(ui) {
   return samples;
 }
 
-/** Generate the agent token once. It is never logged: read it in the editor at
- *  Project Settings > Script properties > AGENT_TOKEN. */
-function ensureToken_() {
+/** Generate one token, once. It is never logged: read it in the editor at
+ *  Project Settings > Script properties. AGENT_TOKEN is the AI server's,
+ *  CLIENT_TOKEN is the All-in-One client's. */
+function ensureToken_(propertyName) {
   const props = PropertiesService.getScriptProperties();
-  if (props.getProperty('AGENT_TOKEN')) return;
+  if (props.getProperty(propertyName)) return;
   const token = Utilities.getUuid() + Utilities.getUuid().replace(/-/g, '');
-  props.setProperty('AGENT_TOKEN', token);
-  Logger.log('AGENT_TOKEN đã lưu trong Project Settings > Script properties.');
+  props.setProperty(propertyName, token);
+  Logger.log(propertyName + ' đã lưu trong Project Settings > Script properties.');
 }

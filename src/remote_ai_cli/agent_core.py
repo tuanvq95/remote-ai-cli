@@ -45,9 +45,11 @@ from remote_ai_cli.repositories import (
     STATUS_CLAIMED,
     STATUS_DONE,
     STATUS_FAILED,
+    STATUS_RUNNING,
     CommandRepository,
     EventRepository,
     SessionRepository,
+    is_local,
 )
 from remote_ai_cli.session_manager import SessionError, SessionManager
 from remote_ai_cli.transport import Transport
@@ -56,6 +58,10 @@ logger = logging.getLogger(__name__)
 
 # Internal command status: parked on a pending approval (claimed, not run yet).
 STATUS_WAITING_APPROVAL = "WAITING_APPROVAL"
+
+# What the manager window reads to tell how the agent is doing (schema_meta).
+META_READY = "agent_ready"  # when the running agent connected; empty before that
+META_LAST_SYNC = "last_sync"  # last answer from the Web App
 
 _OutputSink = Callable[[str, str, str], None]
 
@@ -105,6 +111,7 @@ class AgentCore:
             self.manager.reconcile_boot()
         self.mirror_projects()
         self.heartbeat()
+        self.db.set_meta(META_READY, datetime.now(UTC).isoformat())
         logger.info("AgentCore running: host=%s", self.cfg.host.id)
 
         last_poll = 0.0
@@ -112,6 +119,7 @@ class AgentCore:
         last_heartbeat = 0.0
         last_approval = 0.0
         while not self._stop:
+            self.run_local_commands()
             now = time.monotonic()
             poll_interval = self._current_poll_interval()
             if now - last_poll >= poll_interval:
@@ -169,21 +177,26 @@ class AgentCore:
     # --- boot recovery -------------------------------------------------------
 
     def _reconcile_boot(self) -> None:
-        """Crashed mid-run claims must not silently re-execute (M12)."""
-        for status in (STATUS_CLAIMED, STATUS_WAITING_APPROVAL):
-            rows = self.db.query(
-                "SELECT command_id, sheet_row FROM commands WHERE status = ?", (status,)
-            )
+        """Crashed mid-run claims must not silently re-execute (M12). Commands
+        saved but never claimed are still PENDING: the next poll runs them."""
+        for status, reason in (
+            (STATUS_CLAIMED, "agent restarted mid-run"),
+            (STATUS_WAITING_APPROVAL, "agent restarted mid-run"),
+            (STATUS_RUNNING, "Lượt chạy bị ngắt"),
+        ):
+            rows = self.db.query("SELECT command_id FROM commands WHERE status = ?", (status,))
             for row in rows:
                 logger.warning(
                     "Recovering stale %s command %s -> FAILED", status, row["command_id"]
                 )
-                self.cmd_repo.finish(
-                    row["command_id"], STATUS_FAILED, error="agent restarted mid-run"
-                )
-                self.transport.mark_finished(
-                    row["sheet_row"], STATUS_FAILED, error="agent restarted mid-run"
-                )
+                self.cmd_repo.finish(row["command_id"], STATUS_FAILED, error=reason)
+        for row in self.cmd_repo.pending_local():
+            # Whoever clicked has been told that the agent was off.
+            self.cmd_repo.cancel(row["command_id"], "Agent khởi động lại trước khi thực hiện")
+        # Reports wait in memory, so the last ones may have died with the old
+        # process. The sheet ignores those it already has.
+        for row in self.cmd_repo.recently_finished():
+            self.transport.mark_finished(row["sheet_row"], row["status"], error=row["error"] or "")
         # M11: whatever was waiting for these approvals died with the old
         # process — expire them so the UI does not show ghosts.
         for row in self.approvals.expire_timeouts(everything=True):
@@ -204,6 +217,15 @@ class AgentCore:
 
     # --- command loop ----------------------------------------------------------
 
+    def run_local_commands(self) -> int:
+        """Commands of the manager window. They wait in SQLite, so no port is open."""
+        rows = self.cmd_repo.pending_local()
+        for row in rows:
+            self.execute_command(row["command_id"])
+        if rows:
+            self._flush_transport()
+        return len(rows)
+
     def poll_once(self) -> int:
         """One poll cycle. Returns number of commands executed."""
         try:
@@ -211,6 +233,7 @@ class AgentCore:
         except Exception as exc:
             logger.warning("Command poll failed: %s", exc)
             return 0
+        self.db.set_meta(META_LAST_SYNC, datetime.now(UTC).isoformat())
 
         if self._recover_approval_mirrors:
             self._restore_approval_mirrors()
@@ -225,7 +248,7 @@ class AgentCore:
                 rcmd.payload,
                 sheet_row=rcmd.ref,
             )
-            if not is_new:
+            if not is_new and not self.cmd_repo.is_unclaimed(rcmd.command_id):
                 # Already known locally; remote status may lag. Skip re-execution.
                 logger.debug("Command %s already in local DB — skipping", rcmd.command_id)
                 self._remirror(rcmd.command_id)
@@ -260,11 +283,9 @@ class AgentCore:
     def _remirror(self, command_id: str) -> None:
         """Still offered as pending: the sheet missed our status update."""
         row = self.db.one("SELECT * FROM commands WHERE command_id = ?", (command_id,))
-        if row is None or row["status"] not in (STATUS_DONE, STATUS_FAILED):
+        if row is None or row["status"] not in (STATUS_RUNNING, STATUS_DONE, STATUS_FAILED):
             return
-        running = self.manager is not None and self.manager.is_pending(command_id)
-        status = "RUNNING" if running else row["status"]
-        self.transport.mark_finished(row["sheet_row"], status, error=row["error"] or "")
+        self.transport.mark_finished(row["sheet_row"], row["status"], error=row["error"] or "")
 
     def _mirror_sessions(self) -> None:
         """Queue every session whose state changed since it was last sent."""
@@ -281,9 +302,9 @@ class AgentCore:
             self._mirrored[session_id] = state
 
     def _flush_transport(self) -> None:
-        """Push accumulated mirrors."""
+        """Push accumulated mirrors, each after the output that came before it."""
         self._mirror_sessions()
-        self.transport.flush_pending()
+        self.transport.flush_pending(self._flush_all_output)
 
     def execute_command(self, command_id: str) -> bool:
         """Claim from SQLite, validate, execute, finish. Returns True if executed."""
@@ -315,15 +336,18 @@ class AgentCore:
             return False
 
     def _complete(self, row: sqlite3.Row) -> None:
-        """Record a successful dispatch. A prompt stays RUNNING on the sheet
-        until its turn ends; SQLite says DONE so it can never run again."""
+        """Record a successful dispatch. A prompt stays RUNNING until its turn
+        ends; only PENDING commands can be claimed, so it never runs again."""
         command_id = row["command_id"]
         with self._turn_lock:
             if command_id in self._ended_turns:
                 return  # the turn already finished and reported
-            self.cmd_repo.finish(command_id, STATUS_DONE)
-            running = self.manager is not None and self.manager.is_pending(command_id)
-            self.transport.mark_finished(row["sheet_row"], "RUNNING" if running else STATUS_DONE)
+            if self.manager is not None and self.manager.is_pending(command_id):
+                self.cmd_repo.mark_running(command_id)
+                self.transport.mark_finished(row["sheet_row"], STATUS_RUNNING)
+            else:
+                self.cmd_repo.finish(command_id, STATUS_DONE)
+                self.transport.mark_finished(row["sheet_row"], STATUS_DONE)
 
     def finish_turn(self, session_id: str, command_id: str, error: str = "") -> None:
         """SessionManager callback: the reply to one prompt is complete."""
@@ -338,6 +362,8 @@ class AgentCore:
 
     def reply(self, row: sqlite3.Row, text: str) -> None:
         """Answer one command in its "Trả lời" cell."""
+        if is_local(row):
+            return  # has no cell; the manager window reads its status
         self.emit_event(row["session_id"], "reply", text, command_id=row["command_id"])
 
     def _park(self, command_id: str, approval_id: str) -> None:
@@ -360,6 +386,8 @@ class AgentCore:
         before the sheet status caught up). Reuse the pending approval instead
         of stacking duplicates.
         """
+        if is_local(row):
+            return None  # given at the AI Server itself
         action = _effective_action(row)
         sensitive = {a.upper() for a in self.cfg.agent.approve_actions}
         if "CLOSE_SESSION" in sensitive:
@@ -460,7 +488,7 @@ class AgentCore:
         """Security gate (early M11): project whitelist before any execution."""
         action = row["action"].upper()
 
-        if action == "CONTROL":
+        if action in ("CONTROL", "ADOPT_SESSION"):
             # Project checks happen where a process is started (create/resume).
             return
 
@@ -522,6 +550,15 @@ class AgentCore:
         try:
             if action == "CREATE_SESSION":
                 self._handle_create_session(manager, payload)
+            elif action == "ADOPT_SESSION":
+                if not is_local(row):
+                    raise SessionError("Chỉ mở được session có sẵn từ cửa sổ quản lý")
+                manager.adopt(
+                    project_id=str(payload.get("project_id", "")),
+                    provider=str(payload.get("provider", "")),
+                    provider_session_id=str(payload.get("provider_session_id", "")),
+                    title=str(payload.get("title", "")),
+                )
             elif action == "SEND_PROMPT":
                 self._require_session(session_id)
                 manager.send_prompt(
@@ -545,7 +582,7 @@ class AgentCore:
 
     def _handle_control(self, row: sqlite3.Row, payload: dict[str, Any]) -> None:
         """Dispatch a typed "/..." command. The row already carries the session
-        that was open on machine B when the line was typed."""
+        that was open on the client when the line was typed."""
         name = str(payload.get("name", "")).lower()
         session_id = str(row["session_id"] or "")
 
@@ -628,7 +665,7 @@ class AgentCore:
         self.resume_pending_approvals()
 
     def _check_approval(self, session_id: str, approval_id: str) -> None:
-        """/ok and /no answer the request machine B was shown, and no other."""
+        """/ok and /no answer the request the client was shown, and no other."""
         row = self.approvals.get(approval_id)
         if (
             row is None
@@ -636,7 +673,7 @@ class AgentCore:
             or row["host_id"] != self.cfg.host.id
             or row["session_id"] not in (session_id, "")
         ):
-            raise SessionError("Yêu cầu đã hết hiệu lực — xem lại dòng 3 rồi gõ lại")
+            raise SessionError("Yêu cầu đã được trả lời hoặc đã hết hiệu lực")
 
     def record_provider_approval(self, session_id: str, provider: str, event: Any) -> None:
         """B5/S4-2: a provider mid-turn approval request gets an approvals row.
@@ -672,7 +709,7 @@ class AgentCore:
             payload=payload,
         )
         text = f"Đã tạo session {provider} ({session_id[:8]})"
-        if row is None:
+        if row is None or is_local(row):
             self.emit_event(session_id, "system", text)
         else:
             self.emit_event(session_id, "reply", text, command_id=row["command_id"])
@@ -684,7 +721,7 @@ class AgentCore:
     # --- approval workflow (M11) ------------------------------------------------
 
     def _handle_approval_decision(self, action: str, payload: dict[str, Any]) -> None:
-        """APPROVE/DENY command from machine B: decide a pending approval.
+        """APPROVE/DENY command from the client: decide a pending approval.
 
         One row covers both surfaces (S4/B5): when the approvals row carries a
         provider_approval_id, the decision is answered on the provider too;
@@ -731,7 +768,7 @@ class AgentCore:
         """Persist event to SQLite first (recovery); flush_output_once ships it.
 
         ANSI escapes are stripped at the boundary (M10): output cells hold
-        plain text; machine B renders what it receives as-is. Without an
+        plain text; the client renders what it receives as-is. Without an
         explicit command_id the event belongs to the session's running prompt.
         """
         self._last_activity = time.monotonic()
@@ -754,11 +791,20 @@ class AgentCore:
                 self._sink(session_id, stream, chunk)
             logger.debug("Event %s buffered", seq)
 
-    def flush_output_once(self) -> None:
-        """Push unsynced events through the transport; mark synced on success."""
+    def _flush_all_output(self) -> bool:
+        """Push the output recorded so far. False: some of it is still here."""
+        last = self.event_repo.last_seq()
+        while (rows := self.event_repo.unsynced(limit=1)) and rows[0]["seq"] <= last:
+            if not self.flush_output_once():
+                return False
+        return True
+
+    def flush_output_once(self) -> bool:
+        """Push unsynced events through the transport; mark synced on success.
+        Returns False when they could not be sent."""
         rows = self.event_repo.unsynced(limit=self.cfg.polling.max_rows_per_flush)
         if not rows:
-            return
+            return True
         batch = [
             [
                 r["event_id"],
@@ -777,10 +823,11 @@ class AgentCore:
             self.transport.append_output(batch)
         except Exception as exc:
             logger.warning("Event flush failed (%d kept): %s", len(rows), exc)
-            return
+            return False
         self.event_repo.mark_synced([r["seq"] for r in rows])
         logger.debug("Flushed %d events", len(rows))
         self.purge_old_events()
+        return True
 
     def purge_old_events(self) -> int:
         """Retention policy (M10): drop synced events older than N days from

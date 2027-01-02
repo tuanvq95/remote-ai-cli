@@ -14,6 +14,15 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Protocol
 
+MAX_REQUEST_CHARS = 3000  # of a request for approval
+
+
+def clip(text: str, limit: int) -> str:
+    """A cut is always announced: nobody may approve something unseen."""
+    if len(text) <= limit:
+        return text
+    return f"{text[:limit]}… (đã cắt {len(text) - limit} ký tự)"
+
 
 class ProviderStatus(StrEnum):
     """Session state, mapped from structured provider events (never ANSI)."""

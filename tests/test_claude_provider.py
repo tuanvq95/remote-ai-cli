@@ -13,7 +13,7 @@ import threading
 import pytest
 
 from remote_ai_cli.providers.base import ProviderEvent, ProviderSession, ProviderStatus
-from remote_ai_cli.providers.claude_provider import _ClaudeSessionProc
+from remote_ai_cli.providers.claude_provider import ClaudeProvider, _ClaudeSessionProc
 from remote_ai_cli.providers.process import stop_process
 
 
@@ -311,3 +311,17 @@ def test_compaction_does_not_repeat_older_answers() -> None:
     old = {"content": [{"type": "text", "text": "## Context Usage"}]}
     proc._handle_event({"type": "assistant", "message": old})
     assert events == []
+
+
+def test_model_sent_during_a_turn_is_kept(monkeypatch: pytest.MonkeyPatch) -> None:
+    proc = _ClaudeSessionProc("x", ".", [])
+    proc.handle = ProviderSession("s", "claude", ".")
+    monkeypatch.setattr(proc, "alive", lambda: True)
+    monkeypatch.setattr(proc, "enqueue", lambda _: None)
+    provider = ClaudeProvider(claude_exe="x")
+    provider._sessions["s"] = proc
+    provider.send_prompt(proc.handle, "work")
+    provider.send_prompt(proc.handle, "/model opus")
+    proc._handle_event({"type": "result", "result": "done"})
+    proc._handle_event({"type": "result", "result": "Set model to opus"})
+    assert proc.model_override == "opus"

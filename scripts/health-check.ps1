@@ -19,7 +19,7 @@ if ($task) {
 
 # 2. Agent process
 $procs = Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe'" |
-    Where-Object { $_.CommandLine -match "remote_ai_cli" }
+    Where-Object { $_.CommandLine -match "remote_ai_cli\.agent_main" }
 if ($procs) {
     Write-Host ("Agent process: running (PID {0})" -f ($procs.ProcessId -join ", "))
 } else {

@@ -1,14 +1,22 @@
 /**
- * WebAppApi.js — doPost(e): the machine-A <-> Apps Script HTTP API.
+ * WebAppApi.js — doPost(e): the HTTP API of the AI server (the agent) and the client
+ * (the All-in-One client, ClientApi.js).
  *
- * Request:  POST {"token": "...", "action": "sync"|"claim"|"setup", "host_id": "...", ...}
+ * Request:  POST {"token": "...", "action": "sync"|"claim"|"setup"|"submit"|"view", ...}
  * Response: {"success": true, ...} | {"success": false, "error": "..."}
  *
  * Security (main.md §4.3): token from Script Properties; constant-time compare;
  * token never logged, never in the URL query string.
  */
 
-const WEBAPP_ACTIONS = new Set(['sync', 'claim', 'setup']);
+// Each action takes one token only, so the client's token cannot act as the agent.
+const ACTION_TOKENS = {
+  sync: 'AGENT_TOKEN',
+  claim: 'AGENT_TOKEN',
+  setup: 'AGENT_TOKEN',
+  submit: 'CLIENT_TOKEN',
+  view: 'CLIENT_TOKEN',
+};
 
 function doPost(e) {
   let body;
@@ -18,17 +26,25 @@ function doPost(e) {
     return json_({ success: false, error: 'invalid JSON body' });
   }
 
-  if (!checkToken_(body.token)) {
+  const action = String(body.action || '');
+  const known = Object.prototype.hasOwnProperty.call(ACTION_TOKENS, action);
+  const authorized = known
+    ? checkToken_(body.token, ACTION_TOKENS[action])
+    : checkToken_(body.token, 'AGENT_TOKEN') || checkToken_(body.token, 'CLIENT_TOKEN');
+  if (!authorized) {
     return json_({ success: false, error: 'unauthorized' });
   }
-
-  const action = String(body.action || '');
-  if (!WEBAPP_ACTIONS.has(action)) {
+  if (!known) {
     return json_({ success: false, error: 'unknown action: ' + action });
   }
 
   try {
-    const spreadsheetId = PropertiesService.getScriptProperties().getProperty(SPREADSHEET_ID_PROPERTY);
+    const properties = PropertiesService.getScriptProperties();
+    if (action === 'view') {
+      const unchanged = viewUnchanged_(body, properties.getProperties());
+      if (unchanged) return json_(Object.assign({ success: true }, unchanged));
+    }
+    const spreadsheetId = properties.getProperty(SPREADSHEET_ID_PROPERTY);
     if (!spreadsheetId) {
       return json_({ success: false, error: 'spreadsheet not configured: run setupRai in the editor' });
     }
@@ -44,6 +60,15 @@ function doPost(e) {
         const claimed = handleClaim_(store, body);
         if (claimed.command) renderAll_(spreadsheet, store);
         return claimed;
+      }
+      if (action === 'view' || action === 'submit') {
+        const templates = readTemplates_(spreadsheet.getSheetByName(UI_SHEET));
+        if (action === 'view') {
+          return handleView_(store, body, properties.getProperties(), templates);
+        }
+        const submitted = handleSubmit_(store, body, templates);
+        if (store.dirty) renderAll_(spreadsheet, store);
+        return submitted;
       }
       const synced = handleSync_(store, body);
       // Idle polls change nothing: only the host clock is redrawn.
@@ -137,7 +162,7 @@ function handleSync_(store, body) {
   return { commands: commands, server_time: now, pending_approval_ids: pendingApprovalIds };
 }
 
-/** Replace the project list (ids and names only) with machine A's. */
+/** Replace the project list (ids and names only) with the AI server's. */
 function applyProjects_(store, projects) {
   const incoming = projects
     .filter(function (p) {
@@ -176,14 +201,18 @@ function applyCommandUpdate_(store, update, now) {
   const finished = row.status === 'DONE' || row.status === 'FAILED';
   // A late CLAIMED/RUNNING must not reopen a finished command.
   if (finished && update.status !== 'DONE' && update.status !== 'FAILED') return;
+  // The agent reports again after a restart: nothing new, nothing to save.
+  if (row.status === update.status && (!update.error || update.error === row.reply)) return;
   const fields = { status: update.status, finished_at: now };
   if (update.error) fields.reply = update.error;
   store.set(row, fields);
 
-  // A failed /new removes its placeholder and reopens the previous session.
+  // A failed /new from the sheet removes its placeholder and reopens the
+  // previous session. From the client the chat stays, with the error in it.
   if (update.status !== 'FAILED' || row.content.split(/\s+/)[0] !== '/new') return;
   const placeholder = store.find('session', 'session_id', row.session_id);
   if (!placeholder || placeholder.status !== 'CREATING') return;
+  if (row.detail === CLIENT_NEW) return store.set(placeholder, { status: 'ERROR' });
   store.removeWhere(function (r) {
     return r === placeholder;
   });
@@ -228,8 +257,8 @@ function handleClaim_(store, body) {
   return { command: toCommand_(row) };
 }
 
-function checkToken_(token) {
-  const expected = PropertiesService.getScriptProperties().getProperty('AGENT_TOKEN') || '';
+function checkToken_(token, propertyName) {
+  const expected = PropertiesService.getScriptProperties().getProperty(propertyName) || '';
   if (!expected) return false;
   return constantTimeEquals_(String(token || ''), expected);
 }

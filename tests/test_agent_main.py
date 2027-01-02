@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -31,14 +32,44 @@ def make_cfg(claude_enabled: bool = True, codex_enabled: bool = True) -> AppConf
     )
 
 
-def test_build_providers_both_enabled() -> None:
+@pytest.fixture
+def installed(monkeypatch: pytest.MonkeyPatch) -> set[str]:
+    """The CLIs found on this computer, whatever is really installed."""
+    found = {"claude", "codex"}
+
+    def finder(name: str) -> Callable[[], str]:
+        def find() -> str:
+            if name not in found:
+                raise FileNotFoundError(f"{name} CLI not found")
+            return f"{name}.exe"
+
+        return find
+
+    for name in ("claude", "codex"):
+        module = f"remote_ai_cli.providers.{name}_provider"
+        monkeypatch.setattr(f"{module}.find_{name}_exe", finder(name))
+    return found
+
+
+@pytest.mark.parametrize("missing", ["claude", "codex"])
+def test_a_cli_that_is_not_installed_is_left_out(
+    installed: set[str], missing: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    from remote_ai_cli.agent_main import build_providers
+
+    installed.remove(missing)
+    assert set(build_providers(make_cfg())) == installed
+    assert f"{missing} CLI not found" in caplog.text
+
+
+def test_build_providers_both_enabled(installed: set[str]) -> None:
     from remote_ai_cli.agent_main import build_providers
 
     providers = build_providers(make_cfg())
     assert set(providers) == {"claude", "codex"}
 
 
-def test_build_providers_disable_claude() -> None:
+def test_build_providers_disable_claude(installed: set[str]) -> None:
     from remote_ai_cli.agent_main import build_providers
 
     providers = build_providers(make_cfg(claude_enabled=False))
@@ -46,7 +77,7 @@ def test_build_providers_disable_claude() -> None:
     assert "codex" in providers
 
 
-def test_build_providers_disable_codex() -> None:
+def test_build_providers_disable_codex(installed: set[str]) -> None:
     from remote_ai_cli.agent_main import build_providers
 
     providers = build_providers(make_cfg(codex_enabled=False))

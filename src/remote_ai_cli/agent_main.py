@@ -12,7 +12,8 @@ import os
 import signal
 from contextlib import suppress
 
-from remote_ai_cli.agent_core import AgentCore
+from remote_ai_cli.agent_core import META_READY, AgentCore
+from remote_ai_cli.agent_lock import AgentLock
 from remote_ai_cli.apps_script_client import AppsScriptClient
 from remote_ai_cli.config import PROJECT_ROOT, AppConfig, load_config
 from remote_ai_cli.db import Database
@@ -26,29 +27,38 @@ logger = logging.getLogger(__name__)
 
 
 def build_providers(cfg: AppConfig) -> dict[str, SessionProvider]:
-    """Instantiate enabled provider adapters (M06: claude, M07: codex)."""
+    """Instantiate enabled provider adapters (M06: claude, M07: codex).
+
+    A CLI that is not installed is left out, so the other one still works.
+    """
     providers: dict[str, SessionProvider] = {}
     cc = cfg.agent.claude
     if cc.enabled:
         from remote_ai_cli.providers.claude_provider import ClaudeProvider
 
-        providers["claude"] = ClaudeProvider(
-            claude_exe=cc.exe or None,
-            permission_mode=cc.permission_mode,
-            allowed_tools=cc.allowed_tools,
-            startup_timeout=cc.startup_timeout_seconds,
-        )
+        try:
+            providers["claude"] = ClaudeProvider(
+                claude_exe=cc.exe or None,
+                permission_mode=cc.permission_mode,
+                allowed_tools=cc.allowed_tools,
+                startup_timeout=cc.startup_timeout_seconds,
+            )
+        except FileNotFoundError as exc:
+            logger.warning("Claude is not available: %s", exc)
     cx = cfg.agent.codex
     if cx.enabled:
         from remote_ai_cli.providers.codex_provider import CodexProvider
 
-        providers["codex"] = CodexProvider(
-            codex_exe=cx.exe or None,
-            approval_policy=cx.approval_policy,
-            sandbox=cx.sandbox,
-            model=cx.model,
-            startup_timeout=cx.startup_timeout_seconds,
-        )
+        try:
+            providers["codex"] = CodexProvider(
+                codex_exe=cx.exe or None,
+                approval_policy=cx.approval_policy,
+                sandbox=cx.sandbox,
+                model=cx.model,
+                startup_timeout=cx.startup_timeout_seconds,
+            )
+        except FileNotFoundError as exc:
+            logger.warning("Codex is not available: %s", exc)
     return providers
 
 
@@ -76,8 +86,15 @@ def main() -> None:
 
     setup_logging(cfg.logging)
 
+    # Two agents would run every command twice. The wait covers the manager
+    # window, which takes the lock for a moment to see whether it is free.
+    lock = AgentLock(PROJECT_ROOT / "data" / "agent.lock")
+    if not lock.acquire(wait_seconds=2):
+        raise SystemExit("[rai-agent] Agent đang chạy rồi")
+
     db = Database(PROJECT_ROOT / "data" / "agent.sqlite")
-    # S1-2: machine-A config is the authoritative project whitelist.
+    db.set_meta(META_READY, "")
+    # S1-2: AI-server config is the authoritative project whitelist.
     ProjectRegistry(cfg, db).sync()
 
     transport = build_transport(cfg)
@@ -126,6 +143,7 @@ def main() -> None:
         with suppress(Exception):
             core._flush_transport()
         db.close()
+        lock.release()
 
 
 if __name__ == "__main__":

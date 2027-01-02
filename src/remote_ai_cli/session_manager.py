@@ -2,7 +2,7 @@
 
 - Session registry backed by SQLite (sessions table) — survives restart.
 - create / send_prompt / interrupt / terminate / close, validated against the
-  machine-A project whitelist. The working dir always comes from the project
+  AI-server project whitelist. The working dir always comes from the project
   row in SQLite; command payloads cannot override it (S1-3).
 - provider_session_id is persisted and used to resume after a restart
   (claude `--resume`, codex `thread/resume`), M12.
@@ -131,9 +131,8 @@ class SessionManager:
         project row only — payload cannot point it elsewhere."""
         payload = payload or {}
         if provider not in self.providers:
-            raise SessionError(
-                f"Unknown provider {provider!r}. Available: {sorted(self.providers)}"
-            )
+            available = ", ".join(sorted(self.providers)) or "không có"
+            raise SessionError(f"AI Server chưa cài hoặc chưa bật {provider}. Đang có: {available}")
         proj = self.db.one(
             "SELECT * FROM projects WHERE project_id = ? AND host_id = ?",
             (project_id, self.cfg.host.id),
@@ -234,13 +233,28 @@ class SessionManager:
             raise SessionError(f"Unknown session {session_id}")
         if row["status"] in (ST_RUNNING, ST_PENDING_APPROVAL):
             raise SessionError("Session đang chạy — /stop hoặc chờ xong rồi /clear")
+        self._check_room(row)
         self._drop_handle(session_id)
         self.db.execute(
             "UPDATE sessions SET provider_session_id = '' WHERE session_id = ?", (session_id,)
         )
         updated = self.sessions.get(session_id)
         assert updated is not None
-        self._resume(updated)
+        try:
+            self._resume(updated)
+        except SessionError:
+            # Nothing was started, so /resume must still find the conversation.
+            self.db.execute(
+                "UPDATE sessions SET provider_session_id = ? WHERE session_id = ?",
+                (row["provider_session_id"], session_id),
+            )
+            raise
+
+    def _check_room(self, row: Any) -> None:
+        """A session that is not live takes a slot when it starts again."""
+        full = self.sessions.count_live(self.cfg.host.id) >= self.max_sessions
+        if row["status"] not in _LIVE_STATUSES and full:
+            raise SessionError(f"Session limit reached ({self.max_sessions}) — close one first")
 
     def usage(self, session_id: str) -> str:
         """Model / context line for /status; empty without a live process."""
@@ -281,14 +295,42 @@ class SessionManager:
             if handle.status not in (ProviderStatus.ERROR, ProviderStatus.CLOSED):
                 return False
             self._drop_handle(session_id)
-        full = self.sessions.count_live(self.cfg.host.id) >= self.max_sessions
-        if row["status"] not in _LIVE_STATUSES and full:
-            raise SessionError(f"Session limit reached ({self.max_sessions}) — close one first")
+        self._check_room(row)
         self._resume(row)
         return True
 
+    def adopt(self, project_id: str, provider: str, provider_session_id: str, title: str) -> str:
+        """Continue a conversation that was started outside the agent."""
+        if not provider_session_id:
+            raise SessionError("Thiếu mã session")
+        known = self.db.one(
+            "SELECT session_id FROM sessions WHERE provider = ? AND provider_session_id = ?",
+            (provider, provider_session_id),
+        )
+        if known is not None:
+            self.resume(str(known["session_id"]))
+            return str(known["session_id"])
+        session_id = str(uuid.uuid4())
+        self.sessions.upsert(
+            session_id,
+            self.cfg.host.id,
+            project_id,
+            provider,
+            title=title,
+            status=ST_CLOSED,
+            provider_session_id=provider_session_id,
+        )
+        try:
+            self.resume(session_id)
+        except Exception:
+            # Nothing was continued: leave no dead session behind.
+            self._drop_handle(session_id)
+            self.db.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
+            raise
+        return session_id
+
     def set_mode(self, session_id: str, mode: str) -> None:
-        """Change the permission mode, never above the machine-A configuration."""
+        """Change the permission mode, never above the AI-server configuration."""
         row = self.sessions.get(session_id)
         if row is None:
             raise SessionError(f"Unknown session {session_id}")
@@ -303,7 +345,9 @@ class SessionManager:
         limit = order.index(ceiling if ceiling in order else fallback) if order else -1
         allowed = order[: min(limit + 1, len(order) - 1)]
         if mode not in allowed:
-            raise SessionError(f"Chế độ không hợp lệ hoặc vượt mức máy A. Được chọn: {allowed}")
+            raise SessionError(
+                f"Chế độ không hợp lệ hoặc vượt mức của AI Server. Được chọn: {allowed}"
+            )
         if row["status"] in (ST_RUNNING, ST_PENDING_APPROVAL):
             raise SessionError("Session đang chạy — /stop hoặc chờ xong rồi đổi chế độ")
         self.db.execute("UPDATE sessions SET mode = ? WHERE session_id = ?", (mode, session_id))

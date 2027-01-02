@@ -169,6 +169,17 @@ def test_approval_server_request_flows_to_callback() -> None:
     assert handle.status == ProviderStatus.PENDING_APPROVAL
 
 
+def test_a_request_too_long_to_show_is_refused_and_says_so() -> None:
+    server, _handle, events = make_server()
+    sent = capture(server)
+    params = {"threadId": "thread-1", "turnId": "t1", "itemId": "i9", "command": "x" * 5000}
+    method = "item/commandExecution/requestApproval"
+    server._dispatch({"id": 77, "method": method, "params": params})
+    assert sent == [{"id": 77, "result": {"decision": "decline"}}]
+    assert [e.kind for e in events] == ["tool"]
+    assert "dài hơn 4000 ký tự" in events[0].text
+
+
 def test_unknown_server_request_gets_empty_result() -> None:
     server, _handle, events = make_server()
     sent: list[dict] = []

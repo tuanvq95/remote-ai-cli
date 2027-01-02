@@ -11,13 +11,13 @@ import vm from 'node:vm';
 
 const here = dirname(fileURLToPath(import.meta.url));
 
-function loadWebApp(token) {
-  const configSrc = readFileSync(join(here, '..', 'Config.js'), 'utf8');
-  const apiSrc = readFileSync(join(here, '..', 'WebAppApi.js'), 'utf8');
+function loadWebApp({ agent = '', client = '' }) {
+  const tokens = { AGENT_TOKEN: agent, CLIENT_TOKEN: client };
   const ctx = vm.createContext({
     PropertiesService: {
       getScriptProperties: () => ({
-        getProperty: (k) => (k === 'AGENT_TOKEN' ? token : null),
+        getProperty: (k) => tokens[k] ?? null,
+        getProperties: () => ({ ...tokens }),
         setProperty: () => {},
       }),
     },
@@ -28,26 +28,27 @@ function loadWebApp(token) {
     },
     console,
   });
-  vm.runInContext(configSrc, ctx);
-  vm.runInContext(apiSrc, ctx);
+  for (const file of ['Config', 'DataStore', 'WebAppApi', 'ClientApi']) {
+    vm.runInContext(readFileSync(join(here, '..', `${file}.js`), 'utf8'), ctx);
+  }
   return ctx;
 }
 
 test('checkToken_ accepts the exact token only', () => {
-  const ctx = loadWebApp('secret-token-123');
-  assert.equal(ctx.checkToken_('secret-token-123'), true);
-  assert.equal(ctx.checkToken_('secret-token-124'), false);
-  assert.equal(ctx.checkToken_(''), false);
-  assert.equal(ctx.checkToken_('secret-token-1234'), false);
+  const ctx = loadWebApp({ agent: 'secret-token-123' });
+  assert.equal(ctx.checkToken_('secret-token-123', 'AGENT_TOKEN'), true);
+  assert.equal(ctx.checkToken_('secret-token-124', 'AGENT_TOKEN'), false);
+  assert.equal(ctx.checkToken_('', 'AGENT_TOKEN'), false);
+  assert.equal(ctx.checkToken_('secret-token-1234', 'AGENT_TOKEN'), false);
 });
 
 test('checkToken_ fails when no token is configured', () => {
-  const ctx = loadWebApp('');
-  assert.equal(ctx.checkToken_('anything'), false);
+  const ctx = loadWebApp({ agent: '' });
+  assert.equal(ctx.checkToken_('anything', 'AGENT_TOKEN'), false);
 });
 
 test('constantTimeEquals_ compares correctly', () => {
-  const ctx = loadWebApp('x');
+  const ctx = loadWebApp({ agent: 'x' });
   assert.equal(ctx.constantTimeEquals_('abc', 'abc'), true);
   assert.equal(ctx.constantTimeEquals_('abc', 'abd'), false);
   assert.equal(ctx.constantTimeEquals_('abc', 'ab'), false);
@@ -55,7 +56,7 @@ test('constantTimeEquals_ compares correctly', () => {
 });
 
 test('doPost rejects invalid JSON and bad token', () => {
-  const ctx = loadWebApp('tok');
+  const ctx = loadWebApp({ agent: 'tok' });
   const badJson = ctx.doPost({ postData: { contents: '{not json' } });
   assert.match(badJson.getContent(), /invalid JSON/);
   const badToken = ctx.doPost({
@@ -65,7 +66,7 @@ test('doPost rejects invalid JSON and bad token', () => {
 });
 
 test('doPost rejects unknown action', () => {
-  const ctx = loadWebApp('tok');
+  const ctx = loadWebApp({ agent: 'tok' });
   const res = ctx.doPost({
     postData: { contents: JSON.stringify({ token: 'tok', action: 'drop_tables' }) },
   });
@@ -73,7 +74,7 @@ test('doPost rejects unknown action', () => {
 });
 
 test('doPost reports missing spreadsheet configuration to an authenticated agent', () => {
-  const ctx = loadWebApp('tok');
+  const ctx = loadWebApp({ agent: 'tok' });
   const res = ctx.doPost({
     postData: { contents: JSON.stringify({ token: 'tok', action: 'sync' }) },
   });
@@ -81,4 +82,25 @@ test('doPost reports missing spreadsheet configuration to an authenticated agent
     success: false,
     error: 'spreadsheet not configured: run setupRai in the editor',
   });
+});
+
+test('each token only opens its own actions', () => {
+  const ctx = loadWebApp({ agent: 'agent-tok', client: 'client-tok' });
+  const call = (token, action) =>
+    ctx.doPost({ postData: { contents: JSON.stringify({ token, action }) } }).getContent();
+  assert.match(call('client-tok', 'sync'), /unauthorized/);
+  assert.match(call('client-tok', 'claim'), /unauthorized/);
+  assert.match(call('client-tok', 'setup'), /unauthorized/);
+  assert.match(call('agent-tok', 'submit'), /unauthorized/);
+  assert.match(call('agent-tok', 'view'), /unauthorized/);
+  assert.doesNotMatch(call('client-tok', 'view'), /unauthorized|unknown action/);
+  assert.match(call('client-tok', 'drop_tables'), /unknown action/);
+  assert.match(call('client-tok', 'toString'), /unknown action/);
+  assert.match(call('wrong', 'drop_tables'), /unauthorized/);
+});
+
+test('an empty CLIENT_TOKEN never matches', () => {
+  const ctx = loadWebApp({ agent: 'a', client: '' });
+  assert.equal(ctx.checkToken_('', 'CLIENT_TOKEN'), false);
+  assert.equal(ctx.checkToken_('a', 'CLIENT_TOKEN'), false);
 });

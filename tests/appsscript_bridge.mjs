@@ -15,10 +15,12 @@ function makeSheet(name) {
   const rules = new Map();
   const notes = new Map();
   let maxRows = 100;
+  let maxColumns = 26;
   const read = (r, c) => (cells[r - 1] && cells[r - 1][c - 1]) ?? '';
   const write = (r, c, v) => {
     if (r > maxRows) throw new Error('row out of range');
     // Like Sheets: a leading ' means plain text, anything else may be converted.
+    if (name === '_data') unflushed = true;
     let stored = v;
     if (typeof v === 'string') {
       if (v.startsWith("'")) stored = v.slice(1);
@@ -34,6 +36,7 @@ function makeSheet(name) {
     return 0;
   };
   const range = (row, col, nr = 1, nc = 1) => {
+    if (col + nc - 1 > maxColumns) throw new Error('column out of range');
     const self = {
       getRow: () => row,
       getColumn: () => col,
@@ -43,7 +46,16 @@ function makeSheet(name) {
       getNote: () => notes.get(`${row},${col}`) ?? '',
       getValues: () =>
         Array.from({ length: nr }, (_, i) => Array.from({ length: nc }, (_, j) => read(row + i, col + j))),
-      setValue: (v) => (write(row, col, v), self),
+      setValue: (v) => {
+        // Like Sheets: a strict rule refuses anything outside its list.
+        const rule = rules.get(`${row},${col}`);
+        const text = String(v).replace(/^'/, '');
+        if (rule && !rule.allowInvalid && text !== '' && !rule.list.includes(text)) {
+          throw new Error(`the data entered in ${row},${col} violates the data validation rules`);
+        }
+        write(row, col, v);
+        return self;
+      },
       setNote: (note) => {
         const cell = `${row},${col}`;
         if (note === null) notes.delete(cell);
@@ -82,11 +94,16 @@ function makeSheet(name) {
     showColumns: () => {},
     deleteRow: (row) => (cells.splice(row - 1, 1), (maxRows -= 1)),
     insertColumnBefore: (column) => cells.forEach((line) => line.splice(column - 1, 0, '')),
-    getMaxColumns: () => 26,
+    getMaxColumns: () => maxColumns,
+    insertColumnsAfter: (_after, count) => (maxColumns += count),
+    deleteColumnsAfter: (count) => {
+      cells.forEach((line) => line.splice(count));
+      maxColumns = count;
+    },
     hideColumns: () => {},
     setColumnWidth: () => {},
     setFrozenRows: (n) => (sheet.frozenRows = n),
-    choices: (row, col) => rules.get(`${row},${col}`) ?? [],
+    choices: (row, col) => rules.get(`${row},${col}`)?.list ?? [],
   };
   return sheet;
 }
@@ -95,6 +112,8 @@ const sheets = {};
 const props = {};
 const spreadsheetId = 'fixture-spreadsheet';
 let uuid = 0;
+let opened = 0;
+let unflushed = false; // _data cells written but maybe not visible to the next request
 const spreadsheet = {
   getId: () => spreadsheetId,
   getSheetByName: (n) => sheets[n] ?? null,
@@ -109,15 +128,17 @@ const ctx = vm.createContext({
   SpreadsheetApp: {
     getActiveSpreadsheet: () => activeSpreadsheet,
     newDataValidation: () => {
-      let list = [];
+      const rule = { list: [], allowInvalid: true };
       const builder = {
-        requireValueInList: (values) => ((list = [...values]), builder),
-        setAllowInvalid: () => builder,
-        build: () => list,
+        requireValueInList: (values) => ((rule.list = [...values]), builder),
+        setAllowInvalid: (allow) => ((rule.allowInvalid = allow), builder),
+        build: () => rule,
       };
       return builder;
     },
+    flush: () => (unflushed = false),
     openById: (id) => {
+      opened += 1;
       if (id !== spreadsheetId) throw new Error('unknown spreadsheet ID');
       return spreadsheet;
     },
@@ -125,7 +146,12 @@ const ctx = vm.createContext({
   PropertiesService: {
     getScriptProperties: () => ({
       getProperty: (k) => props[k] ?? null,
-      setProperty: (k, v) => (props[k] = v),
+      getProperties: () => ({ ...props }),
+      setProperty: (k, v) => {
+        // A reader that sees the new number must also find the new rows.
+        if (k === 'rev' && unflushed) throw new Error('rev published before the sheet');
+        props[k] = String(v);
+      },
     }),
   },
   LockService: { getScriptLock: () => ({ waitLock: () => {}, releaseLock: () => {} }) },
@@ -134,7 +160,7 @@ const ctx = vm.createContext({
     MimeType: { JSON: 'json' },
   },
 });
-for (const file of ['Config', 'DataStore', 'Commands', 'OnEdit', 'Views', 'WebAppApi', 'Setup']) {
+for (const file of ['Config', 'DataStore', 'Commands', 'OnEdit', 'Views', 'WebAppApi', 'ClientApi', 'Setup']) {
   vm.runInContext(readFileSync(join(src, `${file}.js`), 'utf8'), ctx, { filename: `${file}.js` });
 }
 ctx.setupRai();
@@ -164,6 +190,19 @@ const handlers = {
   },
   post: ({ body }) =>
     JSON.parse(ctx.doPost({ postData: { contents: JSON.stringify({ ...body, token: props.AGENT_TOKEN }) } }).text),
+  client: ({ body }) =>
+    JSON.parse(ctx.doPost({ postData: { contents: JSON.stringify({ ...body, token: props.CLIENT_TOKEN }) } }).text),
+  property: ({ name }) => props[name] ?? '',
+  opened: () => opened,
+  data: () => sheets._data.getDataRange().getValues(),
+  narrow: ({ columns }) => void sheets._data.deleteColumnsAfter(columns),
+  // A sheet filled by the version that had no "rev" column.
+  forgetRev: () => {
+    const last = sheets._data.getLastRow();
+    sheets._data.getRange(1, 25, last, 1).clearContent();
+    delete props.rev;
+    unflushed = false;
+  },
   view: () => {
     const last = Math.max(5, ui().getLastRow());
     const block = (col, width) =>

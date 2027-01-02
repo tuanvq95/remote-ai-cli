@@ -12,12 +12,22 @@ from remote_ai_cli.db import Database
 
 STATUS_PENDING = "PENDING"
 STATUS_CLAIMED = "CLAIMED"
+STATUS_RUNNING = "RUNNING"  # prompt sent to the AI, its turn has not ended
 STATUS_DONE = "DONE"
 STATUS_FAILED = "FAILED"
 
 
+# Ids of commands given in the manager window. Those also have no sheet row,
+# which a command that came from a client always has.
+LOCAL_PREFIX = "local-"
+
+
 def _now() -> str:
     return datetime.now(UTC).isoformat()
+
+
+def is_local(row: sqlite3.Row) -> bool:
+    return row["sheet_row"] is None and str(row["command_id"]).startswith(LOCAL_PREFIX)
 
 
 class CommandRepository:
@@ -54,6 +64,29 @@ class CommandRepository:
         )
         return cur.rowcount > 0
 
+    def add_local(
+        self, command_id: str, host_id: str, session_id: str, action: str, payload: dict[str, Any]
+    ) -> None:
+        """A command of the manager window, on this computer."""
+        self.upsert_from_sheet(
+            LOCAL_PREFIX + command_id, _now(), host_id, session_id, action, payload
+        )
+
+    def pending_local(self) -> list[sqlite3.Row]:
+        rows = self.db.query(
+            "SELECT * FROM commands WHERE status = ? ORDER BY created_at", (STATUS_PENDING,)
+        )
+        return [row for row in rows if is_local(row)]
+
+    def cancel(self, command_id: str, reason: str) -> bool:
+        """False when the agent has already taken it."""
+        cur = self.db.execute(
+            """UPDATE commands SET status = ?, finished_at = ?, error = ?
+               WHERE command_id = ? AND status = ?""",
+            (STATUS_FAILED, _now(), reason, command_id, STATUS_PENDING),
+        )
+        return cur.rowcount > 0
+
     def claim(self, command_id: str, host_id: str) -> bool:
         """Conditional update: only PENDING -> CLAIMED wins (double-exec guard)."""
         cur = self.db.execute(
@@ -62,6 +95,24 @@ class CommandRepository:
             (STATUS_CLAIMED, host_id, _now(), command_id, STATUS_PENDING),
         )
         return cur.rowcount > 0
+
+    def is_unclaimed(self, command_id: str) -> bool:
+        row = self.db.one("SELECT status FROM commands WHERE command_id = ?", (command_id,))
+        return row is not None and row["status"] == STATUS_PENDING
+
+    def recently_finished(self, limit: int = 200) -> list[sqlite3.Row]:
+        """Oldest first."""
+        rows = self.db.query(
+            """SELECT * FROM commands WHERE status IN (?, ?)
+               ORDER BY finished_at DESC LIMIT ?""",
+            (STATUS_DONE, STATUS_FAILED, limit),
+        )
+        return rows[::-1]
+
+    def mark_running(self, command_id: str) -> None:
+        self.db.execute(
+            "UPDATE commands SET status = ? WHERE command_id = ?", (STATUS_RUNNING, command_id)
+        )
 
     def finish(self, command_id: str, status: str, error: str = "") -> None:
         self.db.execute(
@@ -97,6 +148,10 @@ class EventRepository:
             row = self.db.one("SELECT seq FROM events WHERE event_id = ?", (event_id,))
             return int(row["seq"]) if row else -1
         return cur.lastrowid or -1
+
+    def last_seq(self) -> int:
+        row = self.db.one("SELECT MAX(seq) AS seq FROM events")
+        return int(row["seq"] or 0) if row else 0
 
     def unsynced(self, limit: int = 200) -> list[sqlite3.Row]:
         return self.db.query("SELECT * FROM events WHERE synced = 0 ORDER BY seq LIMIT ?", (limit,))
