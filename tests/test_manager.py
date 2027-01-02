@@ -637,3 +637,14 @@ def test_window_survives_a_result_it_cannot_show(
     assert not view._reading
     view.refresh()
     wait(lambda: not view._reading and OLD in view.sessions)
+
+
+def test_removing_a_project_removes_every_entry_of_it(tmp_path: Path) -> None:
+    config = tmp_path / "config.yaml"
+    entry = "    - project_id: {}\n      working_dir: 'C:\\{}'\n"
+    listed = [("a", "one"), ("b", "other"), ("a", "two")]
+    config.write_text("agent:\n  projects:\n" + "".join(entry.format(*p) for p in listed), "utf-8")
+    remove_project(config, "a")
+    assert [p["project_id"] for p in load_agent_section(config)["projects"]] == ["b"]
+    remove_project(config, "b")
+    assert load_agent_section(config)["projects"] == []

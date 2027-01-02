@@ -424,7 +424,7 @@ class AgentCore:
                 self.transport.mirror_approval_new(dict(approval_row) if approval_row else {})
                 self.reply(
                     row,
-                    f"[chờ duyệt] {action} — xem dòng 3 rồi gõ /ok <mã> hoặc /no <mã> "
+                    f"[chờ duyệt] {action} — trên Sheet: gõ /ok <mã> hoặc /no <mã>, mã ở dòng 3 "
                     f"(hết hạn sau {self.cfg.agent.approval_timeout_seconds}s)",
                 )
         return approval_id
