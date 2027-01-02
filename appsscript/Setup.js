@@ -89,6 +89,9 @@ function applyLayout_(ss) {
     ui.getRange(a1).merge();
   });
 
+  // Pickers: plain text, so a project named "01" or "1-2" stays as it is.
+  ui.getRange('B1:D2').setNumberFormat('@');
+
   // Input box: plain text so "=..." is never evaluated as a formula.
   ui.getRange('F2:J2').merge().setNumberFormat('@');
   ui.getRange('F2:J2').setBorder(true, true, true, true, false, false);

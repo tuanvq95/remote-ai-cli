@@ -609,3 +609,31 @@ def test_window_icon_is_a_real_icon(window: Any) -> None:
 
     view, _ = window
     view.root.iconbitmap(default=str(ICON))  # raises when Tk cannot read it
+
+
+def test_a_project_listed_twice_is_shown_once(setup: Setup) -> None:
+    setup.manager.config_file.write_text(
+        "agent:\n  projects:\n"
+        "    - {project_id: a, working_dir: 'C:\\one'}\n"
+        "    - {project_id: a, working_dir: 'C:\\two'}\n",
+        "utf-8",
+    )
+    assert [(p.project_id, p.working_dir) for p in setup.manager.projects()] == [("a", "C:\\two")]
+
+
+def test_window_survives_a_result_it_cannot_show(
+    setup: Setup, window: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, wait = window
+    wait(lambda: not view._reading)
+
+    def broken(*_: object) -> None:
+        raise RuntimeError("hỏng")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(view, "_show", broken)
+        view.refresh()
+        wait(lambda: "hỏng" in view.message.cget("text"))
+    assert not view._reading
+    view.refresh()
+    wait(lambda: not view._reading and OLD in view.sessions)

@@ -175,9 +175,6 @@ class ClaudeProvider:
         proc = self._require(session.session_id)
         if proc.handle is None or proc.handle.status == ProviderStatus.CLOSED:
             raise RuntimeError(f"Session {session.session_id} is closed")
-        parts = prompt.split()
-        if len(parts) == 2 and parts[0] == "/model":
-            proc.requested_model = parts[1]
         with proc._queue_lock:
             proc._pending_prompts.append(prompt)
             first = not proc.turn_active
@@ -417,7 +414,10 @@ class _ClaudeSessionProc:
                 self.turn_active = False
                 return
             prompt = self._pending_prompts.pop(0)
-        self._command = (prompt.split() or [""])[0]
+        words = prompt.split()
+        self._command = words[0] if words else ""
+        # Set when it is sent: the end of the turn before it clears this.
+        self.requested_model = words[1] if len(words) == 2 and words[0] == "/model" else ""
         if self.handle is not None:
             # Also clears the ERROR left by a failed turn: this is a new one.
             self.handle.status = ProviderStatus.RUNNING

@@ -179,13 +179,11 @@ class Manager:
 
     def projects(self) -> list[Project]:
         allowed = self._allowed()
+        # An id written twice by hand: the last one counts, as for the agent.
+        configured = {str(p["project_id"]): str(p["working_dir"]) for p in self._configured()}
         return [
-            Project(
-                str(p["project_id"]),
-                str(p["working_dir"]),
-                active=allowed.get(str(p["project_id"])) == str(p["working_dir"]),
-            )
-            for p in self._configured()
+            Project(project_id, folder, active=allowed.get(project_id) == folder)
+            for project_id, folder in configured.items()
         ]
 
     def needs_restart(self) -> bool:

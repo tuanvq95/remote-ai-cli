@@ -233,13 +233,28 @@ class SessionManager:
             raise SessionError(f"Unknown session {session_id}")
         if row["status"] in (ST_RUNNING, ST_PENDING_APPROVAL):
             raise SessionError("Session đang chạy — /stop hoặc chờ xong rồi /clear")
+        self._check_room(row)
         self._drop_handle(session_id)
         self.db.execute(
             "UPDATE sessions SET provider_session_id = '' WHERE session_id = ?", (session_id,)
         )
         updated = self.sessions.get(session_id)
         assert updated is not None
-        self._resume(updated)
+        try:
+            self._resume(updated)
+        except SessionError:
+            # Nothing was started, so /resume must still find the conversation.
+            self.db.execute(
+                "UPDATE sessions SET provider_session_id = ? WHERE session_id = ?",
+                (row["provider_session_id"], session_id),
+            )
+            raise
+
+    def _check_room(self, row: Any) -> None:
+        """A session that is not live takes a slot when it starts again."""
+        full = self.sessions.count_live(self.cfg.host.id) >= self.max_sessions
+        if row["status"] not in _LIVE_STATUSES and full:
+            raise SessionError(f"Session limit reached ({self.max_sessions}) — close one first")
 
     def usage(self, session_id: str) -> str:
         """Model / context line for /status; empty without a live process."""
@@ -280,9 +295,7 @@ class SessionManager:
             if handle.status not in (ProviderStatus.ERROR, ProviderStatus.CLOSED):
                 return False
             self._drop_handle(session_id)
-        full = self.sessions.count_live(self.cfg.host.id) >= self.max_sessions
-        if row["status"] not in _LIVE_STATUSES and full:
-            raise SessionError(f"Session limit reached ({self.max_sessions}) — close one first")
+        self._check_room(row)
         self._resume(row)
         return True
 

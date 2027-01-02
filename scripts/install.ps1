@@ -22,8 +22,10 @@ function Write-Step([string]$Text) {
 # "python" of a new Windows only opens the Store.
 function Find-Python {
     $candidates = @(@("python"), @("py", "-3"))
-    $candidates += Get-ChildItem "$env:LOCALAPPDATA\Programs\Python\Python3*\python.exe" -ErrorAction SilentlyContinue |
-        ForEach-Object { , @($_.FullName) }
+    # Added one by one: a pipeline with a single result would add a plain string.
+    foreach ($file in Get-ChildItem "$env:LOCALAPPDATA\Programs\Python\Python3*\python.exe" -ErrorAction SilentlyContinue) {
+        $candidates += , @($file.FullName)
+    }
     foreach ($candidate in $candidates) {
         $exe = $candidate[0]
         if (-not (Get-Command $exe -ErrorAction SilentlyContinue)) { continue }

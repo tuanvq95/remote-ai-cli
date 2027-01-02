@@ -15,9 +15,9 @@ to the sheet.
 from __future__ import annotations
 
 import logging
+import secrets
 import sqlite3
 import time
-import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
 
@@ -31,6 +31,10 @@ STATUS_DENIED = "DENIED"
 STATUS_TIMEOUT = "TIMEOUT"
 STATUS_RESPONDING = "RESPONDING"
 STATUS_RESPONSE_UNCONFIRMED = "RESPONSE_UNCONFIRMED"
+
+# Without the characters that look alike (0/o, 1/l/i).
+_ID_CHARS = "abcdefghjkmnpqrstuvwxyz23456789"
+_ID_LENGTH = 6
 
 _IS_EXPIRED = """created_at <= CASE
     WHEN provider_approval_id = '' THEN ?
@@ -77,7 +81,7 @@ class ApprovalManager:
         `provider_approval_id` links a command-level approval to a live
         provider (mid-turn) approval so a decision can be answered on both.
         """
-        approval_id = f"apr-{uuid.uuid4()}"
+        approval_id = self._new_id()
         self.db.execute(
             """INSERT INTO approvals
                (approval_id, created_at, host_id, session_id, command_id,
@@ -96,6 +100,13 @@ class ApprovalManager:
             ),
         )
         return approval_id
+
+    def _new_id(self) -> str:
+        """Short: it is typed on a phone. It names a request, it is no secret."""
+        while True:
+            approval_id = "".join(secrets.choice(_ID_CHARS) for _ in range(_ID_LENGTH))
+            if self.get(approval_id) is None:
+                return approval_id
 
     def create_provider_request(
         self,

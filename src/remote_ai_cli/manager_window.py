@@ -303,9 +303,11 @@ class ManagerWindow:
     # --- background work -----------------------------------------------------------
 
     def _tick(self) -> None:
-        with contextlib.suppress(queue.Empty):
-            while True:
+        while not self._done.empty():
+            try:
                 self._done.get_nowait()()
+            except Exception as exc:  # one bad result must not stop the window
+                self._say(f"Lỗi hiển thị: {exc}")
         if self._closing and not self._busy:
             self.root.destroy()
             return
@@ -376,7 +378,14 @@ class ManagerWindow:
             except Exception as exc:
                 error = str(exc)
                 return lambda: self._show_problem(error)
-            return lambda: self._show(agent, projects, sessions, usage, restart)
+
+            def show() -> None:
+                try:
+                    self._show(agent, projects, sessions, usage, restart)
+                finally:
+                    self._read_done()
+
+            return show
 
         self._background(work)
 
@@ -446,7 +455,6 @@ class ManagerWindow:
         self._show_limits()
         self._read_limits()
         self._update_buttons()
-        self._read_done()
 
     def _read_limits(self) -> None:
         """Ask Claude when the tab is open and what is shown has grown old."""
