@@ -103,7 +103,7 @@ def test_view_lists_requests_waiting_in_every_session(env: Env) -> None:
     [approval] = view["approvals"]
     assert approval["approval_id"] and approval["session_id"] == sid
     assert "rm a.txt" in approval["detail"]
-    env.type("/ok")
+    env.type(f"/ok {approval['approval_id']}")
     env.tick()
     assert env.client_view("", since=view["rev"])["approvals"] == []
 
@@ -354,11 +354,11 @@ def test_request_answered_from_both_sides_counts_once(env: Env) -> None:
     sid = chat(env, "viec")
     request = ask_approval(env, sid, "r1")
     env.client_submit("app-00000001", "/no", session_id=sid, approval_id=request)
-    env.type("/ok")  # the sheet still shows the request until the agent answers
+    env.type(f"/ok {request}")  # the sheet still shows the request until the agent answers
     env.tick()
     assert [c for c in env.claude.calls if c[0] == "approval"] == [("approval", "r1", "False")]
     late = env.client_view(sid)["commands"][-1]
-    assert (late["text"], late["status"]) == ("/ok", "FAILED")
+    assert (late["text"], late["status"]) == (f"/ok {request}", "FAILED")
     assert late["reply"] == "Yêu cầu đã được trả lời hoặc đã hết hiệu lực"
     assert env.view()["hint"] == ""
 
@@ -376,3 +376,14 @@ def test_formula_in_a_message_stays_text(env: Env) -> None:
     env.client_submit("app-00000001", "=1+1", session_id=sid)
     env.tick()
     assert prompts(env) == [("prompt", sid, "=1+1")]
+
+
+def test_ok_with_more_text_approves_nothing(env: Env) -> None:
+    sid = chat(env, "viec")
+    request = ask_approval(env, sid, "r1")
+    reply = env.client_submit(
+        "app-00000001", "/ok nhưng đừng xóa", session_id=sid, approval_id=request
+    )
+    env.tick()
+    assert reply["status"] == "FAILED"
+    assert [c for c in env.claude.calls if c[0] == "approval"] == []

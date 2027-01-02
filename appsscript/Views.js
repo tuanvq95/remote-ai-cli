@@ -190,27 +190,26 @@ function renderHeader_(sheet, store, open) {
   parts.push('Giờ AI Server: ' + (formatTime_(beat) || 'chưa kết nối'));
   sheet.getRange(1, COLUMN_CONTENT).setValue(safeText(parts.join('  |  ')));
 
-  // /ok answers the oldest request first: show that one.
+  // Show the oldest pending request and keep its details outside the history.
   const pending = session
     ? store.ofKind('approval').filter(function (approval) {
         return approval.session_id === open && approval.status === 'PENDING';
       })
     : [];
-  let hint = '';
-  if (pending.length) {
-    hint =
-      'Chờ duyệt' +
-      (pending.length > 1 ? ' (' + pending.length + ')' : '') +
-      ': ' +
-      shortRequest_(pending[0].detail) +
-      '  → nhập /ok hoặc /no vào F2';
+  const cell = sheet.getRange(HINT_ROW, COLUMN_CONTENT);
+  const approval = pending[0];
+  if (!approval) {
+    cell.setValue('').setNote(null);
+    return;
   }
-  // /ok and /no answer exactly the request shown here, never a later one.
-  PropertiesService.getScriptProperties().setProperty(
-    'shown_approval',
-    pending.length ? pending[0].approval_id : ''
+  const id = approval.approval_id;
+  const count = pending.length > 1 ? ' (' + pending.length + ')' : '';
+  const hint = 'Chờ duyệt' + count + ' · Mã ' + id +
+    ' · Xem ghi chú F3, nhập /ok hoặc /no kèm mã vào F2 · ' + shortRequest_(approval.detail);
+  cell.setValue(safeText(hint)).setNote(
+    'Yêu cầu ' + id + '\n\n' + approval.detail + '\n\n' +
+    'Nhập vào F2:\n/ok ' + id + '\n/no ' + id + '\nCó thể thêm lý do sau mã khi từ chối.'
   );
-  sheet.getRange(HINT_ROW, COLUMN_CONTENT).setValue(safeText(hint));
 }
 
 /** One line of a request. Anything left out is announced, never silently. */
@@ -220,7 +219,7 @@ function shortRequest_(detail) {
   const cut = lines.length > 1 || lines[0].length > head.length;
   if (!cut) return head;
   const more = lines.length > 1 ? ', thêm ' + (lines.length - 1) + ' dòng' : '';
-  return head + ' … (CÒN NỮA' + more + ': đọc đủ ở cột Trả lời trước khi duyệt)';
+  return head + ' … (CÒN NỮA' + more + ': đọc đủ trong ghi chú ô F3)';
 }
 
 function renderSessions_(sheet, store, open, project) {

@@ -154,7 +154,7 @@ def test_heartbeat_moves_last_contact_without_new_rev(env): ...
 **Files:** Modify `appsscript/Commands.js`, `appsscript/OnEdit.js`, `appsscript/ClientApi.js`, `appsscript/WebAppApi.js`; Test `tests/test_client_api.py`
 
 **Interfaces — Produces:**
-- `submitCommand_(store, text, templates, ctx) → row|null`, `ctx = { commandId, openSession, shownApproval, fromClient }`. `onEdit` tự điền `ctx` từ Script Properties nên hành vi cũ không đổi.
+- `submitCommand_(store, text, templates, ctx) → row|null`, `ctx = { commandId, openSession, approvalId, fromClient }`. `onEdit` tự điền `ctx` từ Script Properties nên hành vi cũ không đổi.
 - `handleSubmit_(store, body, templates) → { command_id, session_id, status, error, duplicate }`
 
 Yêu cầu: `{token, action: 'submit', command_id, text, session_id | new_session: {project_id, provider, title}, approval_id?}`

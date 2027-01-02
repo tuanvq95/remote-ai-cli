@@ -34,7 +34,7 @@ Chỉ một sheet hiển thị, chia 3 vùng. Không checkbox hay nút; dropdown
    | TRÁI (A:D)              | GIỮA (F:J)                                  | PHẢI (M:Q)
  1 | Dự án   [ proj-a     ▼] | Session, dự án, loại, chế độ, giờ AI Server | TRA CỨU   | SESSION | LƯỢT CHẠY | DUYỆT | MẪU
  2 | Session [ 1 · api    ▼] | › [ ô nhập ............................. ]  | /help     | /new    | /stop     | /ok   | /review
- 3 |                         | Đang chờ duyệt: <hành động> /ok /no         | /projects | /open   | /end      | /no   |
+ 3 |                         | Đang chờ duyệt: <mã> <hành động>            | /projects | /open   | /end      | /no   |
  4 | # Tên Loại Tình trạng   | Nội dung | Trạng thái | Trả lời | ...       | /status   | /resume | /mode     |       |
  ------------------------------------------- cố định 4 dòng -------------------------------------------
  5+| 1 api claude chạy       | (lịch sử, mới nhất ở trên)                  | LỆNH MẪU (sửa được): Lệnh | Mô tả | Claude | Codex
@@ -64,8 +64,8 @@ Chỉ một sheet hiển thị, chia 3 vùng. Không checkbox hay nút; dropdown
 | `/end` | Đóng session |
 | `/resume` | Mở lại session đã đóng hoặc lỗi |
 | `/mode <chế độ>` | Đổi chế độ quyền, không vượt mức tối đa ở AI Server |
-| `/ok` | Đồng ý hành động đang chờ duyệt |
-| `/no [lý do]` | Từ chối hành động đang chờ duyệt |
+| `/ok <mã>` | Đồng ý yêu cầu có mã ở dòng 3 |
+| `/no <mã> [lý do]` | Từ chối yêu cầu có mã ở dòng 3 |
 | `/clear` | Xóa ngữ cảnh AI, giữ session và lịch sử trên Sheet |
 | `/compact` | Nén ngữ cảnh |
 | `/context` | Xem mức dùng ngữ cảnh |
@@ -87,7 +87,7 @@ Chỉ một sheet hiển thị, chia 3 vùng. Không checkbox hay nút; dropdown
 ### 3.3. Quy tắc chung
 
 - Enter là gửi; muốn chạy lại thì gõ lệnh mới, giữ nguyên lịch sử.
-- Khi chờ duyệt, ô "Trả lời" nêu hành động đang xin phép; vùng trái hiện "chờ duyệt".
+- Khi chờ duyệt, dòng 3 hiện mã yêu cầu và ghi chú ở `F3` giữ chi tiết hành động. Vùng trái hiện "chờ duyệt".
 - Agent không ghi đè cột "Ghi chú".
 
 ### 3.4. Xử lý lệnh và dữ liệu
@@ -141,7 +141,7 @@ Mục tiêu: thao tác trên Sheet cho kết quả như ngồi trước CLI, tro
 | Bắt buộc | Nội dung |
 |---|---|
 | Thấy việc AI đang làm | Lệnh đã chạy, file đã sửa hiện trong "Trả lời" (tóm tắt 1 dòng mỗi hành động) |
-| Xin phép | Claude và Codex đều hỏi và chờ `/ok` `/no` (Claude qua `--permission-prompt-tool stdio`). Quá hạn thì tự từ chối |
+| Xin phép | Claude và Codex đều hỏi và chờ `/ok <mã>` hoặc `/no <mã>` (Claude qua `--permission-prompt-tool stdio`). Quá hạn thì tự từ chối |
 | Lịch sử | Đổi session hoặc resume thấy lại đúng hội thoại |
 | Ngắt | `/stop` tương đương Esc, session dùng tiếp được |
 

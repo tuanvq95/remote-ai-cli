@@ -114,7 +114,7 @@ function handleSubmit_(store, body, templates) {
     }
     const title = shortTitle_(body.new_session.title) || shortTitle_(text);
     const line = ['/new', projectId, provider, title].join(' ');
-    const ctx = { commandId: id + '-new', openSession: '', shownApproval: '', fromClient: true };
+    const ctx = { commandId: id + '-new', openSession: '', fromClient: true };
     sessionId = submitCommand_(store, line, templates, ctx).session_id;
   } else if (!sessionId || !store.find('session', 'session_id', sessionId)) {
     return refuse('Không tìm thấy cuộc chat');
@@ -123,7 +123,7 @@ function handleSubmit_(store, body, templates) {
   const row = submitCommand_(store, text, templates, {
     commandId: id,
     openSession: sessionId,
-    shownApproval: String(body.approval_id || ''),
+    approvalId: String(body.approval_id || ''),
     fromClient: true,
   });
   return submitResult_(row, false);

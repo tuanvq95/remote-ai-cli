@@ -27,6 +27,9 @@ class RemoteCommand:
 class Transport(Protocol):
     """Agent <-> remote store contract."""
 
+    # Pending IDs from the last successful command poll, when provided by the Sheet.
+    pending_approval_ids: tuple[str, ...] | None
+
     # --- commands ---------------------------------------------------------------
 
     def fetch_commands(self) -> list[RemoteCommand]:

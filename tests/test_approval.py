@@ -235,6 +235,24 @@ def test_approve_command_action_updates_approval(tmp_path: Path) -> None:
     assert row is not None and row["status"] == STATUS_APPROVED
 
 
+def test_expired_command_approval_cannot_release_parked_action(tmp_path: Path) -> None:
+    cfg = make_cfg(approve_actions=["PING"], timeout=10)
+    core, db, transport = make_core(tmp_path, [remote_cmd("PING", {}, command_id="parked")], cfg)
+    assert core.poll_once() == 0
+    approval_id = db.one("SELECT approval_id FROM approvals")["approval_id"]
+    created_at = datetime.fromtimestamp(time.time() - 11, tz=UTC).isoformat()
+    db.execute("UPDATE approvals SET created_at = ?", (created_at,))
+    transport.commands.append(
+        remote_cmd("APPROVE", {"approval_id": approval_id}, command_id="late-decision")
+    )
+
+    assert core.poll_once() == 0
+    assert core.resume_pending_approvals() == 1
+    assert core.approvals.get(approval_id)["status"] == STATUS_TIMEOUT
+    parked = db.one("SELECT status FROM commands WHERE command_id = 'parked'")
+    assert parked["status"] == STATUS_FAILED
+
+
 def test_deny_command_action(tmp_path: Path) -> None:
     cfg = make_cfg(approve_actions=["TERMINATE"])
     core, db, _sheets = make_core(tmp_path, [], cfg)

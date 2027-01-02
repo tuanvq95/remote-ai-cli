@@ -17,23 +17,21 @@ function onEdit(e) {
 }
 
 function onInput_(e, sheet) {
+  // Sheets sends no e.value for a pasted line.
   const value = e.value !== undefined && e.value !== null ? e.value : e.range.getValue();
   const text = String(value === null || value === undefined ? '' : value).trim();
   if (!text) return;
 
   withStore(e.source, function (store) {
     // Apps Script can fire twice for one edit: drop an identical line only
-    // within a 2s window, so repeating "/ok" later still works.
+    // within a 2s window, so the user can enter the same line again later.
     const props = PropertiesService.getScriptProperties();
     const now = Date.now();
     const last = JSON.parse(props.getProperty('last_input') || '{}');
     if (last.text === text && now - last.at < 2000) return;
     props.setProperty('last_input', JSON.stringify({ text: text, at: now }));
 
-    submitCommand_(store, text, readTemplates_(sheet), {
-      openSession: getOpenSession_(),
-      shownApproval: props.getProperty('shown_approval') || '',
-    });
+    submitCommand_(store, text, readTemplates_(sheet), { openSession: getOpenSession_() });
     renderAll_(e.source, store);
   });
   // Cleared only after the command is stored, so nothing typed is ever lost.

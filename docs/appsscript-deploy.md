@@ -33,11 +33,11 @@ Khi kiểm thử chuyển từ bản cũ, dùng bản sao có thể khôi phục
 
 ### Nâng cấp bản đã deploy
 
-1. Sao lưu Sheet: **File → Make a copy**.
+1. Sao lưu Sheet: **File → Make a copy**. Hoàn tất hoặc ngắt các lượt đang chạy, rồi tắt agent bằng nút **Tắt** trong `manager.cmd` hoặc `scripts\stop-agent.ps1`. Chỉ bật lại ở bước 5.
 2. Thay nội dung **cả tám file** `.js` trong Apps Script editor rồi lưu. Bản cũ chưa có `ClientApi`, tạo thêm bằng **+ → Script**.
 3. Chạy `setupRai` trong editor. Lịch sử, ghi chú và lệnh mẫu được giữ; bố cục được dựng lại (lệnh mẫu chuyển lên dòng 5). `CLIENT_TOKEN` được sinh nếu chưa có, `AGENT_TOKEN` giữ nguyên.
 4. **Deploy → Manage deployments → Edit → New version → Deploy**.
-5. Cập nhật mã ở AI Server rồi khởi động lại agent để gửi danh sách dự án cho dropdown.
+5. Cập nhật mã trên AI Server lên cùng phiên bản rồi bật agent. `scripts\upgrade.ps1` tự bật agent nên chạy ở bước này. Thử một yêu cầu duyệt: dòng 3 phải hiện mã để nhập `/ok <mã>` hoặc `/no <mã>` vào `F2`. Yêu cầu còn dở từ trước khi agent khởi động lại sẽ hết hiệu lực; gửi lại prompt nếu cần.
 
 ## 3. Deploy Web App
 

@@ -33,6 +33,7 @@ class FakeTransport:
 
     def __init__(self, commands: list[RemoteCommand] | None = None) -> None:
         self.commands = commands if commands is not None else []
+        self.pending_approval_ids: tuple[str, ...] | None = None
         self.offline = False
         self.output: list[list[list[Any]]] = []
         self.finished: list[tuple[Any, str, str]] = []

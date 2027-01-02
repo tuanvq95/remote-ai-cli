@@ -203,23 +203,22 @@ class SessionManager:
         self._log(session_id, "system", "[agent] interrupt requested")
 
     def approve(self, session_id: str, approval_id: str, decision: str) -> None:
-        """Answer a pending provider approval (M11 approval workflow)."""
-        handle = self._live_handle(session_id)
+        """Send the decision to the live process that asked for it."""
+        handle = self._handles.get(session_id)
+        if handle is None or handle.status in (ProviderStatus.ERROR, ProviderStatus.CLOSED):
+            raise SessionError(f"No live provider for approval {approval_id}")
         approve = decision.strip().lower() in ("approve", "approved", "accept", "yes", "true")
         resolver = getattr(self.providers[handle.provider], "resolve_approval", None)
         if resolver is None:
             raise SessionError(f"Provider {handle.provider!r} does not support approvals")
         resolver(handle, approval_id, approve)
-        handle_waiting = getattr(self.providers[handle.provider], "has_pending_approval", None)
-        waiting = handle_waiting is not None and handle_waiting(handle)
-        self._sync_status(
-            session_id, ProviderStatus.PENDING_APPROVAL if waiting else ProviderStatus.RUNNING
-        )
-        self._log(
-            session_id,
-            "system",
-            f"[agent] approval {approval_id} -> {'APPROVED' if approve else 'DENIED'}",
-        )
+        # The write succeeded. Bookkeeping here must not change that outcome.
+        try:
+            pending = getattr(self.providers[handle.provider], "has_pending_approval", None)
+            if pending is None or not pending(handle):
+                self.sessions.set_status(session_id, ST_RUNNING, if_current=ST_PENDING_APPROVAL)
+        except Exception:
+            logger.exception("Could not update session status after answering %s", approval_id)
 
     def _busy_status(self, handle: ProviderSession) -> ProviderStatus:
         """A prompt queued behind an approval does not end the waiting."""
@@ -435,7 +434,9 @@ class SessionManager:
                 # M11/B5: surface the request, flip session status, and record
                 # it so /ok /no have a row to decide on.
                 self._on_event_compat(
-                    session_id, "reply", f"[chờ duyệt] {event.text} — gõ /ok hoặc /no [lý do]"
+                    session_id,
+                    "reply",
+                    f"[chờ duyệt] {event.text} — xem dòng 3 rồi gõ /ok <mã> hoặc /no <mã>",
                 )
                 self._sync_status(session_id, ProviderStatus.PENDING_APPROVAL)
                 record = getattr(self, "_record_provider_approval", None)

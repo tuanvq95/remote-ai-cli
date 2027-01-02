@@ -156,7 +156,10 @@ function handleSync_(store, body) {
     })
     .slice(0, 20)
     .map(toCommand_);
-  return { commands: commands, server_time: now };
+  const pendingApprovalIds = store.ofKind('approval')
+    .filter(function (approval) { return approval.status === 'PENDING'; })
+    .map(function (approval) { return approval.approval_id; });
+  return { commands: commands, server_time: now, pending_approval_ids: pendingApprovalIds };
 }
 
 /** Replace the project list (ids and names only) with the AI server's. */

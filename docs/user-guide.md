@@ -31,12 +31,11 @@ Cột "Ghi chú" là của bạn: Agent không ghi đè. Trả lời dài đư�
 3. **Đổi session:** chọn ở `B2`, hoặc gõ `/open <số>` với số ở cột `#` vùng trái.
 4. **Ngắt / đóng:** `/stop` (ngắt lượt, giữ session) · `/end` (đóng).
 5. **Mở lại sau restart:** `/resume`.
-6. **Duyệt hành động:** khi AI xin phép, cột "Trả lời" ghi tên công cụ và
-   lệnh/đường dẫn. Gõ `/ok` (đồng ý) hoặc `/no` (từ chối). Nhiều yêu cầu thì
-   mỗi lần duyệt một cái, cũ trước. Quá hạn (Claude 600 giây, Codex 300 giây)
-   thì tự từ chối. Codex (`approval_policy: on-request`, mặc định) chỉ hỏi khi cần
-   vượt ra ngoài sandbox. `/ok` chỉ duyệt đúng yêu cầu đang hiện ở dòng 3; nếu
-   yêu cầu đó đã hết hiệu lực thì báo lỗi, không duyệt yêu cầu khác.
+6. **Duyệt hành động:** đọc chi tiết trong ghi chú của ô `F3`. Nhập `/ok <mã>`
+   để đồng ý hoặc `/no <mã>` để từ chối trong `F2`, với mã ghi ở dòng 3.
+   Khi có nhiều yêu cầu, dòng 3 hiện yêu cầu cũ nhất. Nếu mã đã hết hiệu lực,
+   Sheet báo lỗi để bạn xem lại yêu cầu hiện tại. Quá hạn thì agent tự từ chối
+   (mặc định Claude 600 giây, Codex 300 giây).
 7. **Theo dõi:** cột "Trả lời" ghi `▸` cho mỗi lệnh chạy, file đọc/sửa;
    `✗` là hành động không thành công (Claude).
 
@@ -53,8 +52,8 @@ Cột "Ghi chú" là của bạn: Agent không ghi đè. Trả lời dài đư�
 | `/end` | Đóng session |
 | `/resume` | Mở lại session đã đóng hoặc lỗi |
 | `/mode <chế độ>` | Claude: `plan`, `dontAsk`, `default`, `acceptEdits`. Codex: `read-only`, `workspace-write`. Không vượt mức cấu hình ở AI Server |
-| `/ok` | Đồng ý hành động đang chờ duyệt |
-| `/no [lý do]` | Từ chối hành động đang chờ duyệt |
+| `/ok <mã>` | Đồng ý yêu cầu có mã ở dòng 3 |
+| `/no <mã> [lý do]` | Từ chối yêu cầu có mã ở dòng 3 |
 | `/clear` | Xóa ngữ cảnh AI, giữ session và lịch sử trên Sheet |
 | `/compact` | Nén ngữ cảnh |
 | `/context` | Xem mức dùng ngữ cảnh |
@@ -73,7 +72,7 @@ thay `{noidung}` bằng phần còn lại rồi gửi cho AI.
 | Lệnh | Ý nghĩa |
 |---|---|
 | `chờ` | Agent chưa nhận (chu kỳ poll 4–60s tùy bận/rảnh) |
-| `đang chạy` | AI đang xử lý, hoặc đang chờ bạn `/ok` `/no` |
+| `đang chạy` | AI đang xử lý, hoặc đang chờ bạn trả lời yêu cầu ở dòng 3 |
 | `xong` / `lỗi` | Kết quả hoặc lý do lỗi nằm ở cột "Trả lời" |
 
 Session: `đang tạo` · `rảnh` · `chạy` · `chờ duyệt` · `lỗi` (dùng `/resume`) · `đóng`.
