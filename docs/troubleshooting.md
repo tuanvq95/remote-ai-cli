@@ -11,6 +11,7 @@ Dò theo triệu chứng → nguyên nhân → cách sửa. Bắt đầu từ
 | Task Running nhưng không có process | `.env` thiếu/sai | Chạy lại `setup.cmd` để nhập lại link và mã |
 | Lệnh đứng mãi ở `chờ`, task ở `Ready` | Agent không chạy. Bản cài cũ để agent trong một cửa sổ PowerShell, đóng cửa sổ là agent tắt | Chạy lại `setup.cmd`, agent sẽ chạy không có cửa sổ |
 | Cửa sổ quản lý báo `Đã tắt` nhưng agent vẫn nhận lệnh | Agent đang chạy bản cũ, trước khi có cửa sổ quản lý | Bấm **Bật**: agent cũ được tắt và bật lại bằng bản mới |
+| Cửa sổ quản lý hiện logo Python trên taskbar hoặc thanh dock | Chưa tạo được `.venv\Scripts\ai-server-manager.exe`, nên cửa sổ chạy bằng `pythonw.exe` | Đóng cửa sổ, chạy `powershell -ExecutionPolicy Bypass -File scripts\build-manager.ps1`, rồi mở lại `manager.cmd` |
 | Agent crash vòng lặp | Dependency vỡ sau upgrade | `scripts\upgrade.ps1`; nếu vẫn lỗi: `pip install -e .` thủ công trong `.venv` |
 | `data/stop.flag` tồn tại | stop-agent chạy rồi không start lại | Xóa flag + `Start-ScheduledTask -TaskName RAI-Agent` |
 

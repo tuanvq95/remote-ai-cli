@@ -29,6 +29,8 @@ if (Test-Path (Join-Path $Root ".git")) {
 }
 & .venv\Scripts\python.exe -m pip install --quiet -e .
 if ($LASTEXITCODE -ne 0) { Write-Error "pip install failed"; exit 1 }
+# Only the icon depends on it: manager.cmd works without.
+try { & (Join-Path $Root "scripts\build-manager.ps1") } catch { Write-Warning "Manager window icon not updated (close the window first): $_" }
 
 # 3. Restart
 Write-Host "Restarting agent..."

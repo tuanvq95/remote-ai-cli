@@ -64,6 +64,8 @@ if ($LASTEXITCODE -ne 0) { Stop-Setup "Không cài được thư viện. Kiểm 
 foreach ($d in @("data", "logs", "backups")) {
     if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory $d | Out-Null }
 }
+# Only the icon depends on it: manager.cmd works without.
+try { & (Join-Path $Root "scripts\build-manager.ps1") } catch { Write-Host "Chưa cập nhật được icon cửa sổ quản lý. Đóng cửa sổ đó rồi chạy lại nếu cần." }
 Write-Host "Sẵn sàng."
 
 # 3. Connection and projects ---------------------------------------------------------
