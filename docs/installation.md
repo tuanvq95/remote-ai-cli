@@ -56,7 +56,7 @@ Bấm đúp `manager.cmd` để mở cửa sổ quản lý. Đóng cửa sổ n�
 | Bật · Tắt · Khởi động lại | Điều khiển agent. Hỏi lại nếu có session đang chạy dở |
 | Dự án | Thêm hoặc bỏ thư mục trong `config.yaml`. Agent tự khởi động lại để áp dụng |
 | Session | Tạo, mở tiếp, dừng lượt, đóng. Liệt kê cả session Claude có sẵn trên máy của các dự án đã khai báo (trạng thái "Có sẵn"); bấm **Mở tiếp** thì session đó mới hiện trên Sheet và app, nội dung cũ không được gửi lên |
-| Mức sử dụng | Hạn mức Claude 5 giờ và tuần: đã dùng bao nhiêu phần trăm, reset lúc nào (đọc lại mỗi 5 phút khi đang mở thẻ này). Số token Claude theo ngày, dự án hoặc session. Chưa có Codex |
+| Mức sử dụng | Hạn mức Claude 5 giờ và tuần: đã dùng bao nhiêu phần trăm, reset lúc nào (đọc lại mỗi 5 phút khi đang mở thẻ này). Agent cũng đọc mỗi 5 phút để app All-in-One hiện được; việc đọc không gửi prompt nên không tốn hạn mức. Số token Claude theo ngày, dự án hoặc session. Chưa có Codex |
 
 Đừng dùng cùng một session ở hai nơi (agent và VS Code hoặc terminal) cùng lúc.
 

@@ -98,6 +98,10 @@ function handleSync_(store, body) {
   };
 
   if (body.heartbeat) updateConfig_('last_heartbeat', now);
+  // Not in the sheet and without a new `rev`: every view answer carries it.
+  if (Array.isArray(body.limits)) {
+    updateConfig_('limits', JSON.stringify({ read_at: now, windows: body.limits }));
+  }
   if (Array.isArray(body.projects)) applyProjects_(store, body.projects);
 
   // --- output (only what belongs in the "Trả lời" column) ---

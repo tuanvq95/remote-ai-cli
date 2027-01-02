@@ -64,6 +64,7 @@ class AppsScriptClient:
         heartbeat: bool = False,
         purge_before: str = "",
         projects: list[dict[str, str]] | None = None,
+        limits: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Push state, pull pending commands + approval decisions.
 
@@ -90,6 +91,8 @@ class AppsScriptClient:
             body["purge_before"] = purge_before
         if projects is not None:  # an empty list clears the sheet's list
             body["projects"] = projects
+        if limits:
+            body["limits"] = limits
         return self._post(body)
 
     def claim(self, command_id: str) -> dict[str, Any] | None:

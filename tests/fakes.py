@@ -38,6 +38,7 @@ class FakeTransport:
         self.output: list[list[list[Any]]] = []
         self.finished: list[tuple[Any, str, str]] = []
         self.purges = 0
+        self.limits: list[dict[str, Any]] = []
 
     def _check(self) -> None:
         if self.offline:
@@ -71,6 +72,9 @@ class FakeTransport:
 
     def mirror_projects(self, projects: list[dict[str, str]]) -> None:
         pass
+
+    def mirror_limits(self, limits: list[dict[str, Any]]) -> None:
+        self.limits = limits
 
     def flush_pending(self, send_output: Any = None) -> None:
         pass
