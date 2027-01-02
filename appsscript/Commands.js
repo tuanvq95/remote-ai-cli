@@ -13,6 +13,7 @@ const HELP_TEXT = [
   '/status — tình trạng session đang mở',
   '/stop — ngắt lượt đang chạy, giữ session',
   '/end — đóng session',
+  '/delete — xóa hẳn session và lịch sử của nó (không hỏi lại)',
   '/resume — mở lại session đã đóng hoặc lỗi',
   '/clear — xóa ngữ cảnh, bắt đầu hội thoại mới trong session này',
   '/compact — nén ngữ cảnh',
@@ -28,7 +29,7 @@ const HELP_TEXT = [
 const CLIENT_NEW = 'client';
 
 const NEEDS_SESSION = new Set([
-  '/status', '/stop', '/end', '/resume', '/mode', '/ok', '/no',
+  '/status', '/stop', '/end', '/delete', '/resume', '/mode', '/ok', '/no',
   '/clear', '/compact', '/context', '/model',
 ]);
 
@@ -114,6 +115,9 @@ function submitCommand_(store, text, templates, ctx) {
     }
   } else if (NEEDS_SESSION.has(parsed.name) && !session) {
     return reject(noSession);
+  } else if (parsed.name === '/delete' && parsed.args.trim()) {
+    // Perhaps meant as a request to the AI: never lose a session over it.
+    return reject('/delete xóa session đang mở và không nhận thêm nội dung');
   } else if (parsed.name === '/ok' || parsed.name === '/no') {
     // The All-in-One tab names the request beside the line, and may repeat it in the line.
     const typed = parsed.args.match(/^(\S+)(?:\s+([\s\S]+))?$/);

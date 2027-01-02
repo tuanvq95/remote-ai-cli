@@ -285,6 +285,14 @@ class SessionManager:
             self._log(session_id, "system", f"[agent] session {session_id} terminated")
             self._fail_turns(session_id, "Session đã đóng")
 
+    def delete(self, session_id: str) -> None:
+        """/delete: forget the session and its history. The conversation that
+        the AI CLI keeps in its own files stays. A session that could not be
+        created is known to the sheet only, and is deleted there as well."""
+        if self.sessions.get(session_id) is not None:
+            self.terminate(session_id)
+        self.sessions.delete(session_id, self.cfg.host.id)
+
     def resume(self, session_id: str) -> bool:
         """/resume a closed or failed session. False when it is already live."""
         row = self.sessions.get(session_id)

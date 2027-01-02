@@ -222,6 +222,7 @@ Cửa sổ Windows bằng tkinter, mở bằng `manager.cmd`. Đã cân nhắc t
 - [x] S14-6 Phần trăm và giờ reset của hạn mức Claude (5 giờ, tuần), hỏi qua `get_usage` của Claude CLI, không tốn token
 - [x] S14-7 Icon cho cửa sổ quản lý
 - [ ] S14-8 Số liệu Codex
+- [x] S14-9 `/delete`: xóa hẳn session ở app, Sheet và SQLite, giữ file của Claude/Codex. SQLite chỉ còn mã session với trạng thái `DELETED` để báo lại cho Sheet sau khi agent khởi động lại
 
 ## Đã chốt (2026-12-30)
 

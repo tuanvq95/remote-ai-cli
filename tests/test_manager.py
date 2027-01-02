@@ -648,3 +648,19 @@ def test_removing_a_project_removes_every_entry_of_it(tmp_path: Path) -> None:
     assert [p["project_id"] for p in load_agent_section(config)["projects"]] == ["b"]
     remove_project(config, "b")
     assert load_agent_section(config)["projects"] == []
+
+
+def test_deleted_session_leaves_the_list_but_not_the_claude_file(setup: Setup, work: Path) -> None:
+    setup.manager.add_project(str(work))
+    path = write_history(setup.root, work)
+    setup.allow("shop", work)
+    setup.run_agent()
+    [found] = setup.manager.sessions()
+    setup.manager.continue_session(found)
+    [own] = [s for s in setup.manager.sessions() if s.status != EXISTING]
+    setup.manager._control("/delete", own.session_id)
+
+    [left] = setup.manager.sessions()
+    assert (left.session_id, left.status) == (OLD, EXISTING)
+    assert path.exists()
+    assert setup.manager.busy_sessions() == 0

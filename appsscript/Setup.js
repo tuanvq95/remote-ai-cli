@@ -13,7 +13,7 @@ const UI_COLUMN_WIDTHS = [60, 110, 60, 80, 20, 240, 80, 420, 160, 70, 40, 20, 11
 // Frozen rows of the right region: group name, then up to three commands.
 const COMMAND_GROUPS = [
   ['TRA CỨU', '/help', '/projects', '/status · /context'],
-  ['SESSION', '/new', '/open', '/resume'],
+  ['SESSION', '/new · /delete', '/open', '/resume'],
   ['LƯỢT CHẠY', '/stop', '/end', '/mode · /model'],
   ['DUYỆT · NGỮ CẢNH', '/ok · /no', '/clear', '/compact'],
 ];

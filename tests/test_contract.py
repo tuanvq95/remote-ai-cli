@@ -308,11 +308,11 @@ def test_frozen_rows_and_grouped_commands(env: Env) -> None:
     view = env.view()
     assert view["frozenRows"] == 4
     assert view["commands"][0] == ["TRA CỨU", "SESSION", "LƯỢT CHẠY", "DUYỆT · NGỮ CẢNH", "MẪU"]
-    assert view["commands"][1] == ["/help", "/new", "/stop", "/ok · /no", "/review"]
+    assert view["commands"][1] == ["/help", "/new · /delete", "/stop", "/ok · /no", "/review"]
     listed = {
         name for row in view["commands"][1:] for cell in row[:4] for name in cell.split(" · ")
     }
-    assert len(listed - {""}) == 15
+    assert len(listed - {""}) == 16
     assert view["samples"][0][0] == "LỆNH MẪU (sửa được)"
     assert view["samples"][2][0] == "/review"
 

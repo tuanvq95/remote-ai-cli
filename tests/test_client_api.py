@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import pytest
 
-from contract_env import NODE, Env
+from contract_env import NODE, REPLY, Bridge, Env
 from remote_ai_cli.providers.base import ProviderEvent, ProviderStatus
 
 pytestmark = pytest.mark.skipif(NODE is None, reason="node is not installed")
@@ -406,3 +407,93 @@ def test_client_naming_two_requests_approves_none(env: Env) -> None:
     env.tick()
     assert reply["status"] == "FAILED"
     assert [c for c in env.claude.calls if c[0] == "approval"] == []
+
+
+def kept_text(env: Env) -> str:
+    """Everything the AI server still holds about its sessions."""
+    tables = ("sessions", "commands", "events", "approvals")
+    return str([tuple(r) for t in tables for r in env.db.query(f"SELECT * FROM {t}")])
+
+
+def test_delete_removes_the_chat_everywhere(env: Env) -> None:
+    kept, gone = chat(env, "viec giu"), chat(env, "viec bi mat")
+    ask_approval(env, gone, "r1")
+    env.type("/open 2")
+    assert env.open_session() == gone
+    rev = env.client_view()["rev"]
+    env.client_submit("app-00000001", "/delete", session_id=gone)
+    env.tick()
+
+    assert ("close", gone) in env.claude.calls
+    view = env.client_view(gone, since=rev)
+    assert [s["session_id"] for s in view["sessions"]] == [kept]
+    assert gone not in str(view["active"]) and view["approvals"] == [] and view["commands"] == []
+    assert gone not in str(env.data()) and "viec bi mat" not in str(env.data())
+    assert env.open_session() == ""
+    assert "viec bi mat" not in kept_text(env) and "viec giu" in kept_text(env)
+    reply = env.client_submit("app-00000002", "/resume", session_id=gone)
+    assert reply == {"success": False, "error": "Không tìm thấy cuộc chat"}
+
+
+def test_a_deleted_chat_stays_away(env: Env) -> None:
+    sid = chat(env)
+    handle = env.claude.handles[sid]
+    env.client_submit("app-00000001", "/delete", session_id=sid)
+    env.tick()
+    env.claude.callbacks[sid](handle, ProviderEvent(kind="text", text="tre"))  # a late answer
+    env.core._mirrored.clear()  # what a restart forgets
+    env.core._reconcile_boot()
+    env.manager.reconcile_boot()
+    env.tick()
+    assert env.client_view()["sessions"] == [] and sid not in str(env.data())
+
+
+def test_delete_reaches_the_sheet_after_a_lost_connection(env: Env) -> None:
+    sid = chat(env)
+    env.client_submit("app-00000001", "/delete", session_id=sid)
+    commands = env.transport.fetch_commands()
+    env.transport.fetch_commands = lambda: commands  # type: ignore[method-assign]
+    env.client.offline = True
+    env.tick()
+    assert [s["session_id"] for s in env.client_view()["sessions"]] == [sid]
+    env.client.offline = False
+    env.tick()
+    assert env.client_view()["sessions"] == []
+
+
+def test_a_chat_that_could_not_be_created_can_be_deleted(env: Env) -> None:
+    new = {**NEW, "project_id": "nope"}
+    sid = env.client_submit("app-00000001", "viec", new_session=new)["session_id"]
+    env.tick()
+    env.client_submit("app-00000002", "/delete", session_id=sid)
+    env.tick()
+    assert env.client_view()["sessions"] == []
+
+
+def test_delete_typed_on_the_sheet(env: Env) -> None:
+    env.type("/new proj-a claude mot", "/new proj-a claude hai")
+    env.tick()
+    env.type("/delete")
+    env.tick()
+    assert [s[1] for s in env.view()["sessions"]] == ["mot"]
+    assert env.open_session() == ""
+
+
+def test_delete_with_more_text_deletes_nothing(env: Env) -> None:
+    sid = chat(env)
+    reply = env.client_submit("app-00000001", "/delete file a.txt", session_id=sid)
+    assert reply["status"] == "FAILED"
+    env.tick()
+    assert [s["session_id"] for s in env.client_view()["sessions"]] == [sid]
+
+
+def test_delete_waits_for_approval_like_end(tmp_path: Path, bridge: Bridge) -> None:
+    env = Env(tmp_path, bridge, approve_actions=["CLOSE_SESSION"])
+    env.type("/new proj-a claude", "/delete")
+    env.tick()
+    assert "chờ duyệt" in env.row("/delete")[REPLY] and len(env.view()["sessions"]) == 1
+    [approval] = env.client_view("")["approvals"]
+    env.type(f"/ok {approval['approval_id']}")
+    env.tick()
+    env.tick()
+    assert env.view()["sessions"] == []
