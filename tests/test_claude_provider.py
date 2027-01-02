@@ -13,7 +13,11 @@ import threading
 import pytest
 
 from remote_ai_cli.providers.base import ProviderEvent, ProviderSession, ProviderStatus
-from remote_ai_cli.providers.claude_provider import ClaudeProvider, _ClaudeSessionProc
+from remote_ai_cli.providers.claude_provider import (
+    ClaudeProvider,
+    _ClaudeSessionProc,
+    _describe_request,
+)
 from remote_ai_cli.providers.process import stop_process
 
 
@@ -325,3 +329,15 @@ def test_model_sent_during_a_turn_is_kept(monkeypatch: pytest.MonkeyPatch) -> No
     proc._handle_event({"type": "result", "result": "done"})
     proc._handle_event({"type": "result", "result": "Set model to opus"})
     assert proc.model_override == "opus"
+
+
+def test_a_shell_request_shows_how_it_runs() -> None:
+    asked = {
+        "command": "npm i",
+        "description": "harmless",
+        "dangerouslyDisableSandbox": True,
+        "run_in_background": False,
+    }
+    assert _describe_request("Bash", asked) == "Bash [CHẠY NGOÀI SANDBOX]: npm i"
+    asked = {"command": "x" * 5000, "run_in_background": True, "shell": "cmd"}
+    assert _describe_request("Bash", asked).startswith("Bash [chạy nền, shell=cmd]: xxx")

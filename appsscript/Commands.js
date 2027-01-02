@@ -19,8 +19,8 @@ const HELP_TEXT = [
   '/context — xem mức dùng ngữ cảnh',
   '/model [tên] — xem hoặc đổi model',
   '/mode <chế độ> — Claude: plan, dontAsk, default, acceptEdits; Codex: read-only, workspace-write',
-  '/ok <mã duyệt> — đồng ý yêu cầu có mã ở ô F3',
-  '/no <mã duyệt> [lý do] — từ chối yêu cầu có mã ở ô F3',
+  '/ok <mã duyệt> — đồng ý yêu cầu đang chờ (trên Sheet: mã ở ô F3)',
+  '/no <mã duyệt> [lý do] — từ chối yêu cầu đang chờ (trên Sheet: mã ở ô F3)',
   'Dòng không bắt đầu bằng / là prompt gửi cho AI. Lệnh mẫu ở vùng phải dùng {noidung}.',
 ].join('\n');
 
@@ -115,13 +115,14 @@ function submitCommand_(store, text, templates, ctx) {
   } else if (NEEDS_SESSION.has(parsed.name) && !session) {
     return reject(noSession);
   } else if (parsed.name === '/ok' || parsed.name === '/no') {
-    const args = ctx.fromClient
-      ? ['', ctx.approvalId, parsed.args]
-      : parsed.args.match(/^(\S+)(?:\s+([\s\S]+))?$/);
+    // The All-in-One tab names the request beside the line, and may repeat it in the line.
+    const typed = parsed.args.match(/^(\S+)(?:\s+([\s\S]+))?$/);
+    const beside = ctx.fromClient && (!typed || (ctx.approvalId && typed[1] !== ctx.approvalId));
+    const args = beside ? ['', ctx.approvalId, parsed.args] : typed;
     if (!args || (parsed.name === '/ok' && args[2])) {
       return reject(
         ctx.fromClient
-          ? '/ok không kèm nội dung khác'
+          ? 'Không rõ duyệt yêu cầu nào: /ok chỉ kèm mã duyệt, /no kèm mã và lý do'
           : 'Nhập /ok <mã duyệt> hoặc /no <mã duyệt> [lý do] theo ghi chú ở ô F3'
       );
     }

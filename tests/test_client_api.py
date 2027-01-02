@@ -387,3 +387,22 @@ def test_ok_with_more_text_approves_nothing(env: Env) -> None:
     env.tick()
     assert reply["status"] == "FAILED"
     assert [c for c in env.claude.calls if c[0] == "approval"] == []
+
+
+@pytest.mark.parametrize("beside", [True, False])
+def test_client_may_type_the_id(env: Env, beside: bool) -> None:
+    sid = chat(env, "viec")
+    request = ask_approval(env, sid, "r1")
+    extra = {"approval_id": request} if beside else {}
+    env.client_submit("app-00000001", f"/ok {request}", session_id=sid, **extra)
+    env.tick()
+    assert ("approval", "r1", "True") in env.claude.calls
+
+
+def test_client_naming_two_requests_approves_none(env: Env) -> None:
+    sid = chat(env, "viec")
+    first, second = ask_approval(env, sid, "r1"), "khac12"
+    reply = env.client_submit("app-00000001", f"/ok {second}", session_id=sid, approval_id=first)
+    env.tick()
+    assert reply["status"] == "FAILED"
+    assert [c for c in env.claude.calls if c[0] == "approval"] == []

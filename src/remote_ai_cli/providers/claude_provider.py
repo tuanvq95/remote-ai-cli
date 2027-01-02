@@ -79,9 +79,24 @@ def _interrupt_request(request_id: str) -> dict[str, Any]:
     }
 
 
+_SHELL_FLAGS = {
+    "dangerouslyDisableSandbox": "CHẠY NGOÀI SANDBOX",
+    "run_in_background": "chạy nền",
+}
+
+
 def _describe_request(tool: str, tool_input: dict[str, Any]) -> str:
     """What the user is asked to allow. A cut is always announced."""
     if tool in ("Bash", "PowerShell"):
+        # Before the command, whose end may be cut. "description" is left out:
+        # it is what the AI says about the command, not part of what runs.
+        flags = [
+            _SHELL_FLAGS.get(key) if value is True and key in _SHELL_FLAGS else f"{key}={value}"
+            for key, value in tool_input.items()
+            if value and key not in ("command", "description", "timeout")
+        ]
+        if flags:
+            tool += f" [{clip(', '.join(map(str, flags)), MAX_PREVIEW_CHARS)}]"
         body = str(tool_input.get("command") or "")
     elif tool in ("Read", "Write", "Edit") and tool_input.get("file_path"):
         # Only these are known well enough to leave parameters out.

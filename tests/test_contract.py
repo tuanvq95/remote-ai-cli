@@ -613,3 +613,22 @@ def test_failed_clear_keeps_the_conversation(env: Env, monkeypatch: pytest.Monke
     assert env.row("/clear")[STATUS] == "lỗi"
     row = env.db.one("SELECT provider_session_id FROM sessions")
     assert row is not None and row["provider_session_id"] == f"p-{env.session_id()}"
+
+
+def test_clear_survives_a_cli_that_ends_at_once(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    env.type("/new proj-a claude a")
+    env.tick()
+    sid = env.session_id()
+
+    def gone(*_: object) -> None:
+        raise RuntimeError("app-server is not running")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(env.claude, "on_event", gone)
+        env.type("/clear")
+        env.tick()
+    row = env.db.one("SELECT status, provider_session_id FROM sessions")
+    assert row is not None and tuple(row) == ("ERROR", f"p-{sid}")
+    env.type("/resume")
+    env.tick()
+    assert env.row("/resume")[STATUS] == "xong"

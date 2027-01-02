@@ -142,7 +142,9 @@ function renderAll_(spreadsheet, store) {
 function setPicker_(sheet, row, choices, value) {
   const range = sheet.getRange(row, COLUMN_PICKER);
   range.clearDataValidations();
-  range.setValue(safeText(value));
+  // Plain-text cell (Setup.js), and neither an id nor a label can start a formula:
+  // a leading ' could stay visible here.
+  range.setValue(String(value));
   if (!choices.length) return;
   range.setDataValidation(
     SpreadsheetApp.newDataValidation()

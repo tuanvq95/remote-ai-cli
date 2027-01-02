@@ -86,15 +86,20 @@ def add_projects(config_file: Path, added: list[dict[str, str]]) -> None:
 def remove_project(config_file: Path, project_id: str) -> None:
     lines, newline, wanted = _read(config_file)
     projects = list(wanted["agent"].get("projects") or [])
-    index = next((i for i, p in enumerate(projects) if str(p["project_id"]) == project_id), None)
-    if index is None:
+    # Every one with this id: one left behind would still be allowed.
+    gone = [i for i, p in enumerate(projects) if str(p["project_id"]) == project_id]
+    if not gone:
         return
-    wanted["agent"]["projects"] = projects[:index] + projects[index + 1 :]
+    left = [p for i, p in enumerate(projects) if i not in gone]
+    wanted["agent"]["projects"] = left
     start = _list_line(lines)
-    span = _item_span(lines, start + 1, index) if start is not None else None
-    if start is not None and span is not None:
-        kept = [*lines[: span[0]], *lines[span[1] :]]
-        if len(projects) == 1:
+    spans = [_item_span(lines, start + 1, i) for i in gone] if start is not None else [None]
+    if start is not None and None not in spans:
+        kept = list(lines)
+        for span in reversed(spans):
+            assert span is not None
+            del kept[span[0] : span[1]]
+        if not left:
             kept[start] = "  projects: []"
         text = newline.join(kept)
         if _parses_to(text, wanted):

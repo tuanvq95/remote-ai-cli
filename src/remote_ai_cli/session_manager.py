@@ -242,7 +242,7 @@ class SessionManager:
         assert updated is not None
         try:
             self._resume(updated)
-        except SessionError:
+        except Exception:
             # Nothing was started, so /resume must still find the conversation.
             self.db.execute(
                 "UPDATE sessions SET provider_session_id = ? WHERE session_id = ?",
@@ -427,15 +427,22 @@ class SessionManager:
             self.sessions.set_status(session_id, ST_ERROR)
             raise SessionError(f"resume failed: {exc}") from exc
         self._handles[session_id] = handle
-        provider.on_event(handle, self._make_callback(session_id, handle))
+        try:
+            if handle.status == ProviderStatus.ERROR:
+                raise SessionError(handle.last_error or "resume failed")
+            # Raises when the CLI ended right after it started.
+            provider.on_event(handle, self._make_callback(session_id, handle))
+        except Exception as exc:
+            handle.status = ProviderStatus.ERROR
+            self.sessions.set_status(session_id, ST_ERROR)
+            if isinstance(exc, SessionError):
+                raise
+            raise SessionError(f"resume failed: {exc}") from exc
         if handle.provider_session_id:
             self.db.execute(
                 "UPDATE sessions SET provider_session_id = ? WHERE session_id = ?",
                 (handle.provider_session_id, session_id),
             )
-        if handle.status == ProviderStatus.ERROR:
-            self.sessions.set_status(session_id, ST_ERROR)
-            raise SessionError(handle.last_error or "resume failed")
         self._sync_status(session_id, handle.status)
         self._log(session_id, "system", f"[agent] session {session_id} resumed")
 
@@ -449,7 +456,8 @@ class SessionManager:
                 self._on_event_compat(
                     session_id,
                     "reply",
-                    f"[chờ duyệt] {event.text} — xem dòng 3 rồi gõ /ok <mã> hoặc /no <mã>",
+                    f"[chờ duyệt] {event.text} — "
+                    "trên Sheet: gõ /ok <mã> hoặc /no <mã>, mã ở dòng 3",
                 )
                 self._sync_status(session_id, ProviderStatus.PENDING_APPROVAL)
                 record = getattr(self, "_record_provider_approval", None)
