@@ -49,7 +49,8 @@ Cột "Ghi chú" là của bạn: Agent không ghi đè. Trả lời dài đư�
 | `/open <số>` | Chuyển sang session khác |
 | `/status` | Tình trạng session đang mở |
 | `/stop` | Ngắt lượt đang chạy, giữ session |
-| `/end` | Đóng session |
+| `/end` | Đóng session, giữ lịch sử |
+| `/delete` | Xóa hẳn session đang mở và lịch sử của nó trên Sheet, app và AI Server. Không hỏi lại. File hội thoại do Claude/Codex tự lưu trên AI Server vẫn còn |
 | `/resume` | Mở lại session đã đóng hoặc lỗi |
 | `/mode <chế độ>` | Claude: `plan`, `dontAsk`, `default`, `acceptEdits`. Codex: `read-only`, `workspace-write`. Không vượt mức cấu hình ở AI Server |
 | `/ok <mã>` | Đồng ý yêu cầu có mã ở dòng 3 |

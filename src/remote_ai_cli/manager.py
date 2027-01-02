@@ -37,7 +37,13 @@ from remote_ai_cli.project_list import (
     remove_project,
     same_folder,
 )
-from remote_ai_cli.repositories import LOCAL_PREFIX, STATUS_DONE, STATUS_FAILED, CommandRepository
+from remote_ai_cli.repositories import (
+    LOCAL_PREFIX,
+    SESSION_DELETED,
+    STATUS_DONE,
+    STATUS_FAILED,
+    CommandRepository,
+)
 
 STOPPED, STARTING, RUNNING, OFFLINE = "stopped", "starting", "running", "offline"
 
@@ -216,7 +222,9 @@ class Manager:
     def sessions(self) -> list[Session]:
         """The agent's own, live ones first, then those Claude keeps on this
         computer for the configured projects."""
-        rows = self.db.query("SELECT * FROM sessions ORDER BY updated_at DESC")
+        rows = self.db.query(
+            "SELECT * FROM sessions WHERE status != ? ORDER BY updated_at DESC", (SESSION_DELETED,)
+        )
         own = [
             Session(
                 session_id=str(r["session_id"]),

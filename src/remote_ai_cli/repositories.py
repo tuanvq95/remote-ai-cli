@@ -16,6 +16,9 @@ STATUS_RUNNING = "RUNNING"  # prompt sent to the AI, its turn has not ended
 STATUS_DONE = "DONE"
 STATUS_FAILED = "FAILED"
 
+# Session status: only the id is left, so that the sheet hears of it even when
+# the agent restarts before the next sync.
+SESSION_DELETED = "DELETED"
 
 # Ids of commands given in the manager window. Those also have no sheet row,
 # which a command that came from a client always has.
@@ -212,17 +215,42 @@ class SessionRepository:
     def set_status(self, session_id: str, status: str, *, if_current: str | None = None) -> None:
         self.db.execute(
             """UPDATE sessions SET status = ?, updated_at = ?
-               WHERE session_id = ? AND (? IS NULL OR status = ?)""",
-            (status, _now(), session_id, if_current, if_current),
+               WHERE session_id = ? AND status != ? AND (? IS NULL OR status = ?)""",
+            (status, _now(), session_id, SESSION_DELETED, if_current, if_current),
         )
 
+    def delete(self, session_id: str, host_id: str) -> None:
+        """Drop everything said in the session. Its commands stay, without
+        their text: a command the sheet offers again must not run again."""
+        now = _now()
+        with self.db.transaction() as cur:
+            cur.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
+            cur.execute(
+                """INSERT INTO sessions
+                   (session_id, host_id, project_id, provider, status, created_at, updated_at)
+                   VALUES (?, ?, '', '', ?, ?, ?)""",
+                (session_id, host_id, SESSION_DELETED, now, now),
+            )
+            cur.execute("DELETE FROM events WHERE session_id = ?", (session_id,))
+            cur.execute("DELETE FROM approvals WHERE session_id = ?", (session_id,))
+            cur.execute(
+                """UPDATE commands SET status = ?, finished_at = ?, error = 'Session đã xóa'
+                   WHERE session_id = ? AND status IN (?, 'WAITING_APPROVAL')""",
+                (STATUS_FAILED, now, session_id, STATUS_PENDING),
+            )
+            cur.execute("UPDATE commands SET payload = '{}' WHERE session_id = ?", (session_id,))
+
     def get(self, session_id: str) -> sqlite3.Row | None:
-        return self.db.one("SELECT * FROM sessions WHERE session_id = ?", (session_id,))
+        return self.db.one(
+            "SELECT * FROM sessions WHERE session_id = ? AND status != ?",
+            (session_id, SESSION_DELETED),
+        )
 
     def list_active(self, host_id: str) -> list[sqlite3.Row]:
         return self.db.query(
-            "SELECT * FROM sessions WHERE host_id = ? AND status != 'CLOSED' ORDER BY created_at",
-            (host_id,),
+            """SELECT * FROM sessions
+               WHERE host_id = ? AND status NOT IN ('CLOSED', ?) ORDER BY created_at""",
+            (host_id, SESSION_DELETED),
         )
 
     def is_project_allowed(self, project_id: str) -> bool:
@@ -231,10 +259,10 @@ class SessionRepository:
 
     def count_live(self, host_id: str) -> int:
         """Sessions that consume a slot against max_sessions (B9): anything
-        that is not CLOSED/ERROR — dead sessions free their slot."""
+        that is not CLOSED/ERROR/DELETED — dead sessions free their slot."""
         row = self.db.one(
             """SELECT COUNT(*) AS c FROM sessions
-               WHERE host_id = ? AND status NOT IN ('CLOSED', 'ERROR')""",
-            (host_id,),
+               WHERE host_id = ? AND status NOT IN ('CLOSED', 'ERROR', ?)""",
+            (host_id, SESSION_DELETED),
         )
         return int(row["c"]) if row else 0

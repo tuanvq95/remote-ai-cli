@@ -590,7 +590,7 @@ class AgentCore:
             self.reply(
                 row,
                 "Lệnh: /new <dự án> <claude|codex> [tên] · /open <số> · /status · /stop · "
-                "/end · /resume · /mode <chế độ> · /clear · /compact · /context · "
+                "/end · /delete · /resume · /mode <chế độ> · /clear · /compact · /context · "
                 "/model [tên] · /ok <mã> · /no <mã> · /projects",
             )
             return
@@ -640,6 +640,8 @@ class AgentCore:
         elif name == "/end":
             manager.terminate(session_id)
             self.reply(row, "Đã đóng session")
+        elif name == "/delete":
+            manager.delete(session_id)  # no reply: its cell goes too
         elif name == "/resume":
             resumed = manager.resume(session_id)
             self.reply(row, "Đã mở lại session" if resumed else "Session đang chạy rồi")
@@ -889,6 +891,7 @@ def _effective_action(row: sqlite3.Row) -> str:
         "/new": "CREATE_SESSION",
         "/stop": "INTERRUPT",
         "/end": "TERMINATE",
+        "/delete": "TERMINATE",
         "/resume": "RESUME",
         "/mode": "SET_MODE",
     }.get(name, "")

@@ -7,7 +7,7 @@ Google Sheets API. The Sheet sends approval decisions with an explicit request I
 Command mapping (client rows -> agent actions):
   typed text not starting with "/"        -> SEND_PROMPT {prompt}
   "/new <project> <provider> [title]"     -> CREATE_SESSION
-  "/stop" "/end" "/resume" "/status" "/mode" "/open" "/help"
+  "/stop" "/end" "/delete" "/resume" "/status" "/mode" "/open" "/help"
   "/projects"                             -> CONTROL <name> (dispatcher S3-4/5)
   "/approval-confirm approve|deny <id>"  -> CONTROL /ok or /no for that ID
 """
@@ -38,6 +38,7 @@ CONTROL_NAMES = frozenset(
         "/status",
         "/stop",
         "/end",
+        "/delete",
         "/resume",
         "/mode",
         "/ok",

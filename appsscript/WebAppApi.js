@@ -124,8 +124,11 @@ function handleSync_(store, body) {
     applyCommandUpdate_(store, u, now);
   });
 
+  const isDeleted = function (s) {
+    return s.status === 'DELETED';
+  };
   list(body.sessions).forEach(function (s) {
-    applySession_(store, s, now);
+    if (!isDeleted(s)) applySession_(store, s, now);
   });
 
   list(body.approvals).forEach(function (a) {
@@ -138,6 +141,11 @@ function handleSync_(store, body) {
     if (a.detail) fields.detail = a.detail;
     if (a.decided_by) fields.decided_by = a.decided_by;
     store.set(row, fields);
+  });
+
+  // Last, so that nothing above adds a row of a deleted session again.
+  list(body.sessions).filter(isDeleted).forEach(function (s) {
+    deleteSession_(store, s.session_id);
   });
 
   // --- retention ---
@@ -241,6 +249,15 @@ function applySession_(store, session, now) {
       store.set(c, { status: 'FAILED', reply: 'Lượt chạy bị ngắt' });
     }
   });
+}
+
+/** Its history goes too. The agent repeats this after a restart. */
+function deleteSession_(store, sessionId) {
+  if (!sessionId) return;
+  store.removeWhere(function (r) {
+    return r.session_id === sessionId;
+  });
+  if (getOpenSession_() === sessionId) setOpenSession_('');
 }
 
 /**
