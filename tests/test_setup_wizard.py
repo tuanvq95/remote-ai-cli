@@ -12,6 +12,7 @@ import yaml
 
 from remote_ai_cli import setup_wizard as wizard
 from remote_ai_cli.apps_script_client import AppsScriptError
+from remote_ai_cli.project_list import SetupError
 
 ROOT = Path(__file__).resolve().parents[1]
 URL = "https://script.google.com/macros/s/AKfy_cb-1/exec"
@@ -174,7 +175,7 @@ def test_a_list_it_cannot_edit_is_left_alone(root: Path, folder: Callable[[str],
     inline = "  projects: [{project_id: old, working_dir: 'D:\\old'}]"
     config.write_text(text.replace("  projects: []", inline), encoding="utf-8")
     before = config.read_bytes()
-    with pytest.raises(wizard.SetupError, match=r"config\.yaml"):
+    with pytest.raises(SetupError, match=r"config\.yaml"):
         wizard.setup_projects(root, Answers("y", "n", folders=[folder("new")]).ui())
     assert config.read_bytes() == before
 

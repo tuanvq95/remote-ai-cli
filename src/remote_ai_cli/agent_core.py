@@ -47,6 +47,7 @@ from remote_ai_cli.repositories import (
     CommandRepository,
     EventRepository,
     SessionRepository,
+    is_local,
 )
 from remote_ai_cli.session_manager import SessionError, SessionManager
 from remote_ai_cli.transport import Transport
@@ -55,6 +56,10 @@ logger = logging.getLogger(__name__)
 
 # Internal command status: parked on a pending approval (claimed, not run yet).
 STATUS_WAITING_APPROVAL = "WAITING_APPROVAL"
+
+# What the manager window reads to tell how the agent is doing (schema_meta).
+META_READY = "agent_ready"  # when the running agent connected; empty before that
+META_LAST_SYNC = "last_sync"  # last answer from the Web App
 
 _OutputSink = Callable[[str, str, str], None]
 
@@ -103,6 +108,7 @@ class AgentCore:
             self.manager.reconcile_boot()
         self.mirror_projects()
         self.heartbeat()
+        self.db.set_meta(META_READY, datetime.now(UTC).isoformat())
         logger.info("AgentCore running: host=%s", self.cfg.host.id)
 
         last_poll = 0.0
@@ -110,6 +116,7 @@ class AgentCore:
         last_heartbeat = 0.0
         last_approval = 0.0
         while not self._stop:
+            self.run_local_commands()
             now = time.monotonic()
             poll_interval = self._current_poll_interval()
             if now - last_poll >= poll_interval:
@@ -180,6 +187,9 @@ class AgentCore:
                     "Recovering stale %s command %s -> FAILED", status, row["command_id"]
                 )
                 self.cmd_repo.finish(row["command_id"], STATUS_FAILED, error=reason)
+        for row in self.cmd_repo.pending_local():
+            # Whoever clicked has been told that the agent was off.
+            self.cmd_repo.cancel(row["command_id"], "Agent khởi động lại trước khi thực hiện")
         # Reports wait in memory, so the last ones may have died with the old
         # process. The sheet ignores those it already has.
         for row in self.cmd_repo.recently_finished():
@@ -205,6 +215,15 @@ class AgentCore:
 
     # --- command loop ----------------------------------------------------------
 
+    def run_local_commands(self) -> int:
+        """Commands of the manager window. They wait in SQLite, so no port is open."""
+        rows = self.cmd_repo.pending_local()
+        for row in rows:
+            self.execute_command(row["command_id"])
+        if rows:
+            self._flush_transport()
+        return len(rows)
+
     def poll_once(self) -> int:
         """One poll cycle. Returns number of commands executed."""
         try:
@@ -212,6 +231,7 @@ class AgentCore:
         except Exception as exc:
             logger.warning("Command poll failed: %s", exc)
             return 0
+        self.db.set_meta(META_LAST_SYNC, datetime.now(UTC).isoformat())
 
         executed = 0
         for rcmd in remote_cmds:
@@ -323,6 +343,8 @@ class AgentCore:
 
     def reply(self, row: sqlite3.Row, text: str) -> None:
         """Answer one command in its "Trả lời" cell."""
+        if is_local(row):
+            return  # has no cell; the manager window reads its status
         self.emit_event(row["session_id"], "reply", text, command_id=row["command_id"])
 
     def _park(self, command_id: str, approval_id: str) -> None:
@@ -345,6 +367,8 @@ class AgentCore:
         before the sheet status caught up). Reuse the pending approval instead
         of stacking duplicates.
         """
+        if is_local(row):
+            return None  # given at the AI Server itself
         action = _effective_action(row)
         sensitive = {a.upper() for a in self.cfg.agent.approve_actions}
         if "CLOSE_SESSION" in sensitive:
@@ -442,7 +466,7 @@ class AgentCore:
         """Security gate (early M11): project whitelist before any execution."""
         action = row["action"].upper()
 
-        if action == "CONTROL":
+        if action in ("CONTROL", "ADOPT_SESSION"):
             # Project checks happen where a process is started (create/resume).
             return
 
@@ -504,6 +528,15 @@ class AgentCore:
         try:
             if action == "CREATE_SESSION":
                 self._handle_create_session(manager, payload)
+            elif action == "ADOPT_SESSION":
+                if not is_local(row):
+                    raise SessionError("Chỉ mở được session có sẵn từ cửa sổ quản lý")
+                manager.adopt(
+                    project_id=str(payload.get("project_id", "")),
+                    provider=str(payload.get("provider", "")),
+                    provider_session_id=str(payload.get("provider_session_id", "")),
+                    title=str(payload.get("title", "")),
+                )
             elif action == "SEND_PROMPT":
                 self._require_session(session_id)
                 manager.send_prompt(
@@ -653,7 +686,7 @@ class AgentCore:
             payload=payload,
         )
         text = f"Đã tạo session {provider} ({session_id[:8]})"
-        if row is None:
+        if row is None or is_local(row):
             self.emit_event(session_id, "system", text)
         else:
             self.emit_event(session_id, "reply", text, command_id=row["command_id"])

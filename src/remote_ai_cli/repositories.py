@@ -17,8 +17,17 @@ STATUS_DONE = "DONE"
 STATUS_FAILED = "FAILED"
 
 
+# Ids of commands given in the manager window. Those also have no sheet row,
+# which a command that came from a client always has.
+LOCAL_PREFIX = "local-"
+
+
 def _now() -> str:
     return datetime.now(UTC).isoformat()
+
+
+def is_local(row: sqlite3.Row) -> bool:
+    return row["sheet_row"] is None and str(row["command_id"]).startswith(LOCAL_PREFIX)
 
 
 class CommandRepository:
@@ -52,6 +61,29 @@ class CommandRepository:
                 STATUS_PENDING,
                 sheet_row,
             ),
+        )
+        return cur.rowcount > 0
+
+    def add_local(
+        self, command_id: str, host_id: str, session_id: str, action: str, payload: dict[str, Any]
+    ) -> None:
+        """A command of the manager window, on this computer."""
+        self.upsert_from_sheet(
+            LOCAL_PREFIX + command_id, _now(), host_id, session_id, action, payload
+        )
+
+    def pending_local(self) -> list[sqlite3.Row]:
+        rows = self.db.query(
+            "SELECT * FROM commands WHERE status = ? ORDER BY created_at", (STATUS_PENDING,)
+        )
+        return [row for row in rows if is_local(row)]
+
+    def cancel(self, command_id: str, reason: str) -> bool:
+        """False when the agent has already taken it."""
+        cur = self.db.execute(
+            """UPDATE commands SET status = ?, finished_at = ?, error = ?
+               WHERE command_id = ? AND status = ?""",
+            (STATUS_FAILED, _now(), reason, command_id, STATUS_PENDING),
         )
         return cur.rowcount > 0
 

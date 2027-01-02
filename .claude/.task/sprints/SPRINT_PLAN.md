@@ -210,6 +210,17 @@ Thiết kế: [design-aio-chat.md](../design-aio-chat.md). Task chi tiết: [PLA
 
 Giao diện ô được giữ lại, nên Exit của S7 và các ca S8-2, S8-5 trên Google Sheet thật vẫn phải đạt. Chúng được kiểm trong S13-4 (cách 1, chỉ dùng Sheet).
 
+## S14 – Cửa sổ quản lý trên AI Server ✅ code (2027-01-02)
+
+Cửa sổ Windows bằng tkinter, mở bằng `manager.cmd`. Đã cân nhắc trang web cục bộ (phải mở cổng) và menu PowerShell (vẫn như gõ lệnh).
+
+- [x] S14-1 Bật, tắt, khởi động lại; trạng thái đọc từ khóa `data/agent.lock` và lần đồng bộ cuối
+- [x] S14-2 Thêm, bỏ dự án trong `config.yaml`, giữ nguyên chú thích
+- [x] S14-3 Session: tạo, mở tiếp, dừng lượt, đóng. Lệnh đi qua bảng `commands` của SQLite (id `local-…`), không mở cổng mạng, không cần duyệt
+- [x] S14-4 Mở tiếp session Claude có sẵn trên máy; chỉ cửa sổ quản lý làm được, Client thì không
+- [x] S14-5 Số token Claude theo ngày, dự án, session
+- [ ] S14-6 Phần trăm hạn mức của gói và số liệu Codex *(chưa làm: dữ liệu trên máy không có)*
+
 ## Đã chốt (2026-12-30)
 
 - Lệnh hệ thống chia 5 nhóm vào cột M–Q, nằm trong 4 dòng cố định.

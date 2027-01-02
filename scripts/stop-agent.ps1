@@ -21,7 +21,7 @@ Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" |
 # Kill the agent with its own claude/codex children. Never by name: that would
 # also kill a Codex the user is running elsewhere.
 Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe'" |
-    Where-Object { $_.CommandLine -match "remote_ai_cli" } |
+    Where-Object { $_.CommandLine -match "remote_ai_cli\.agent_main" } |
     ForEach-Object { taskkill /PID $_.ProcessId /T /F 2>$null | Out-Null }
 
 Write-Host "Agent stopped. Start again with: Start-ScheduledTask -TaskName RAI-Agent"

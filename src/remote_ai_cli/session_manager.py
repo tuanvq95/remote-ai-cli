@@ -287,6 +287,36 @@ class SessionManager:
         self._resume(row)
         return True
 
+    def adopt(self, project_id: str, provider: str, provider_session_id: str, title: str) -> str:
+        """Continue a conversation that was started outside the agent."""
+        if not provider_session_id:
+            raise SessionError("Thiếu mã session")
+        known = self.db.one(
+            "SELECT session_id FROM sessions WHERE provider = ? AND provider_session_id = ?",
+            (provider, provider_session_id),
+        )
+        if known is not None:
+            self.resume(str(known["session_id"]))
+            return str(known["session_id"])
+        session_id = str(uuid.uuid4())
+        self.sessions.upsert(
+            session_id,
+            self.cfg.host.id,
+            project_id,
+            provider,
+            title=title,
+            status=ST_CLOSED,
+            provider_session_id=provider_session_id,
+        )
+        try:
+            self.resume(session_id)
+        except Exception:
+            # Nothing was continued: leave no dead session behind.
+            self._drop_handle(session_id)
+            self.db.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
+            raise
+        return session_id
+
     def set_mode(self, session_id: str, mode: str) -> None:
         """Change the permission mode, never above the AI-server configuration."""
         row = self.sessions.get(session_id)

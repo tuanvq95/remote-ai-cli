@@ -42,6 +42,7 @@ Sheets API. Trạng thái cục bộ: SQLite.
 ├── appsscript/              # Apps Script (Client): WebAppApi, DataStore, Views, OnEdit, Setup
 │   └── tests/               # node --test cho logic thuần
 ├── setup.cmd                # cài AI Server bằng một lần bấm đúp
+├── manager.cmd              # cửa sổ quản lý: bật/tắt, dự án, session, mức sử dụng
 ├── scripts/                 # install / run / stop / health-check / upgrade
 ├── docs/                    # appsscript-deploy, installation, user-guide, troubleshooting
 └── tests/                   # pytest (chạy bằng .venv)

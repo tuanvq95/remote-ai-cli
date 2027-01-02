@@ -12,7 +12,8 @@ import os
 import signal
 from contextlib import suppress
 
-from remote_ai_cli.agent_core import AgentCore
+from remote_ai_cli.agent_core import META_READY, AgentCore
+from remote_ai_cli.agent_lock import AgentLock
 from remote_ai_cli.apps_script_client import AppsScriptClient
 from remote_ai_cli.config import PROJECT_ROOT, AppConfig, load_config
 from remote_ai_cli.db import Database
@@ -85,7 +86,14 @@ def main() -> None:
 
     setup_logging(cfg.logging)
 
+    # Two agents would run every command twice. The wait covers the manager
+    # window, which takes the lock for a moment to see whether it is free.
+    lock = AgentLock(PROJECT_ROOT / "data" / "agent.lock")
+    if not lock.acquire(wait_seconds=2):
+        raise SystemExit("[rai-agent] Agent đang chạy rồi")
+
     db = Database(PROJECT_ROOT / "data" / "agent.sqlite")
+    db.set_meta(META_READY, "")
     # S1-2: AI-server config is the authoritative project whitelist.
     ProjectRegistry(cfg, db).sync()
 
@@ -135,6 +143,7 @@ def main() -> None:
         with suppress(Exception):
             core._flush_transport()
         db.close()
+        lock.release()
 
 
 if __name__ == "__main__":

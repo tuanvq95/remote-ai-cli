@@ -8,21 +8,25 @@ from __future__ import annotations
 
 import getpass
 import io
-import os
 import re
 import sys
-import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import yaml
 from dotenv import dotenv_values
 
 from remote_ai_cli.apps_script_client import AppsScriptClient, AppsScriptError
 from remote_ai_cli.config import PROJECT_ROOT
-from remote_ai_cli.paths import path_under_root
+from remote_ai_cli.project_list import (
+    SetupError,
+    add_projects,
+    folder_problem,
+    load_agent_section,
+    new_project,
+    replace_file,
+)
 from remote_ai_cli.providers.claude_provider import find_claude_exe
 from remote_ai_cli.providers.codex_provider import find_codex_exe
 
@@ -30,10 +34,6 @@ URL_KEY = "RAI_WEBAPP_URL"
 TOKEN_KEY = "RAI_AGENT_TOKEN"
 URL_PATTERN = re.compile(r"https://script\.google\.com/(a/)?macros/([^/?#\s]+/)?s/[\w-]+/exec")
 PLACEHOLDERS = ("YOUR_DEPLOYMENT_ID", "paste-token-here")
-
-
-class SetupError(Exception):
-    """Something the user has to fix by hand."""
 
 
 @dataclass
@@ -118,14 +118,7 @@ def _save_env(root: Path, values: dict[str, str]) -> None:
             lines = [new if line.startswith(f"{key}=") else line for line in lines]
         else:
             lines.append(new)
-    _replace(env_file, ("\n".join(lines) + "\n").encode("utf-8"))
-
-
-def _replace(path: Path, content: bytes) -> None:
-    """All or nothing, so an interrupted setup never leaves half a file."""
-    temporary = path.with_name(path.name + ".new")
-    temporary.write_bytes(content)
-    os.replace(temporary, path)
+    replace_file(env_file, ("\n".join(lines) + "\n").encode("utf-8"))
 
 
 # --- projects -------------------------------------------------------------------
@@ -133,7 +126,7 @@ def _replace(path: Path, content: bytes) -> None:
 
 def setup_projects(root: Path, ui: Ui) -> None:
     config_file = root / "config.yaml"
-    agent = yaml.safe_load(config_file.read_bytes())["agent"]
+    agent = load_agent_section(config_file)
     known: list[dict[str, Any]] = list(agent.get("projects") or [])
     roots: list[str] = list(agent.get("project_root_dirs") or [])
     for project in known:
@@ -145,95 +138,23 @@ def setup_projects(root: Path, ui: Ui) -> None:
     while True:
         print("Chọn thư mục dự án mà AI được phép làm việc...")
         folder = ui.pick_folder()
-        problem = _folder_problem(folder, known + added, roots)
+        problem = folder_problem(folder, known + added, roots)
         if problem:
             print(problem)
         else:
-            path = os.path.normpath(folder)
-            name = os.path.basename(path)
-            project_id = _project_id(name, {str(p["project_id"]) for p in known + added})
-            added.append({"project_id": project_id, "name": name, "working_dir": path})
-            print(f"Đã thêm: {project_id} ({path})")
+            project = new_project(folder, known + added)
+            added.append(project)
+            print(f"Đã thêm: {project['project_id']} ({project['working_dir']})")
         if not _yes(ui.ask("Chọn thêm thư mục khác? (y/N): ")):
             break
     if added:
-        _save_projects(config_file, added)
+        add_projects(config_file, added)
     elif not known:
         print("Chưa có dự án nào. Chạy lại setup.cmd khi muốn thêm.")
 
 
 def _yes(answer: str) -> bool:
     return answer.strip().lower() in ("y", "yes", "c", "có", "co")
-
-
-def _folder_problem(folder: str, projects: list[dict[str, Any]], roots: list[str]) -> str:
-    if not folder:
-        return "Chưa chọn thư mục."
-    path = Path(folder)
-    if not path.is_absolute() or not path.is_dir():
-        return f"Không tìm thấy thư mục {folder}"
-    if path == Path(path.anchor) or path == Path.home():
-        return "Không dùng cả ổ đĩa hoặc thư mục người dùng. Hãy chọn đúng thư mục dự án."
-    if any(_same(folder, str(p["working_dir"])) for p in projects):
-        return "Thư mục này đã có trong danh sách."
-    if roots and not any(path_under_root(folder, r) for r in roots):
-        return f"Thư mục nằm ngoài project_root_dirs trong config.yaml: {', '.join(roots)}"
-    return ""
-
-
-def _same(a: str, b: str) -> bool:
-    return path_under_root(a, b) and path_under_root(b, a)
-
-
-def _project_id(name: str, taken: set[str]) -> str:
-    """Letters without accents, digits, "-" and "_": what config.py accepts."""
-    plain = unicodedata.normalize("NFD", name.replace("đ", "d").replace("Đ", "D"))
-    plain = "".join(c for c in plain if not unicodedata.combining(c))
-    base = re.sub(r"[^A-Za-z0-9_]+", "-", plain).strip("-") or "du-an"
-    project_id, number = base, 2
-    while project_id in taken:
-        project_id, number = f"{base}-{number}", number + 1
-    return project_id
-
-
-def _save_projects(config_file: Path, added: list[dict[str, str]]) -> None:
-    """Insert at the top of the list, as text: a YAML dump would lose the comments."""
-    raw = config_file.read_bytes().decode("utf-8")
-    newline = "\r\n" if "\r\n" in raw else "\n"
-    lines = raw.split(newline)
-    wanted = yaml.safe_load(raw)
-    wanted["agent"]["projects"] = added + list(wanted["agent"].get("projects") or [])
-
-    for i, line in enumerate(lines):
-        if not re.fullmatch(r"  projects:\s*(\[\s*\])?\s*(#.*)?", line):
-            continue
-        following = next((n for n in lines[i + 1 :] if n.strip() and n.strip()[0] != "#"), "")
-        item = re.match(r"( *)- ", following)
-        indent = item.group(1) if item else "    "
-        block = ["  projects:"]
-        for project in added:
-            fields = [f"{key}: {_quoted(value)}" for key, value in project.items()]
-            block += [f"{indent}- {fields[0]}", *(f"{indent}  {field}" for field in fields[1:])]
-        text = newline.join([*lines[:i], *block, *lines[i + 1 :]])
-        if _parses_to(text, wanted):
-            _replace(config_file, text.encode("utf-8"))
-            return
-        break
-    raise SetupError(
-        "Không tự thêm được dự án vào config.yaml. Mở file đó và thêm vào mục "
-        "agent > projects theo mẫu có sẵn."
-    )
-
-
-def _quoted(value: str) -> str:
-    return "'" + value.replace("'", "''") + "'"
-
-
-def _parses_to(text: str, wanted: Any) -> bool:
-    try:
-        return bool(yaml.safe_load(text) == wanted)
-    except yaml.YAMLError:
-        return False
 
 
 # --- the whole run ----------------------------------------------------------------

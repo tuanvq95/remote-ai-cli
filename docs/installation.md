@@ -49,6 +49,19 @@ RAI_AGENT_TOKEN=<AGENT_TOKEN trong Script properties>
 
 ## 3. Vận hành
 
+Bấm đúp `manager.cmd` để mở cửa sổ quản lý. Đóng cửa sổ này không làm tắt agent.
+
+| Thẻ / nút | Làm được gì |
+|---|---|
+| Bật · Tắt · Khởi động lại | Điều khiển agent. Hỏi lại nếu có session đang chạy dở |
+| Dự án | Thêm hoặc bỏ thư mục trong `config.yaml`. Agent tự khởi động lại để áp dụng |
+| Session | Tạo, mở tiếp, dừng lượt, đóng. Liệt kê cả session Claude có sẵn trên máy của các dự án đã khai báo (trạng thái "Có sẵn"); bấm **Mở tiếp** thì session đó mới hiện trên Sheet và app, nội dung cũ không được gửi lên |
+| Mức sử dụng | Số token Claude theo ngày, dự án hoặc session. Không có phần trăm hạn mức của gói, chưa có Codex |
+
+Đừng dùng cùng một session ở hai nơi (agent và VS Code hoặc terminal) cùng lúc.
+
+Các lệnh tương đương:
+
 | Việc | Lệnh |
 |---|---|
 | Start | `Start-ScheduledTask -TaskName RAI-Agent` |

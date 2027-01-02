@@ -124,4 +124,5 @@ if (-not $isRunning) {
 Write-Host ""
 Write-Host "Xong. AI Server đang online và tự chạy mỗi khi đăng nhập Windows." -ForegroundColor Green
 Write-Host "Giờ có thể gửi lệnh từ Google Sheet hoặc All-in-One Messenger."
-Write-Host "Thêm dự án hoặc đổi kết nối: chạy lại setup.cmd."
+Write-Host "Bật, tắt, thêm dự án, xem session và mức sử dụng: bấm đúp manager.cmd."
+Write-Host "Đổi kết nối: chạy lại setup.cmd."
