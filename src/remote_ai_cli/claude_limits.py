@@ -51,6 +51,14 @@ class Limit:
     percent: float
     resets_at: datetime | None  # None: nothing used yet, so no period is running
 
+    def to_json(self) -> dict[str, Any]:
+        """As the Web App keeps it for the client."""
+        return {
+            "label": self.label,
+            "percent": self.percent,
+            "resets_at": self.resets_at.isoformat() if self.resets_at else "",
+        }
+
 
 def read_limits(exe: str = "", timeout: float = TIMEOUT_SECONDS) -> list[Limit]:
     try:

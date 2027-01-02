@@ -15,6 +15,7 @@ from contextlib import suppress
 from remote_ai_cli.agent_core import META_READY, AgentCore
 from remote_ai_cli.agent_lock import AgentLock
 from remote_ai_cli.apps_script_client import AppsScriptClient
+from remote_ai_cli.claude_limits import read_limits
 from remote_ai_cli.config import PROJECT_ROOT, AppConfig, load_config
 from remote_ai_cli.db import Database
 from remote_ai_cli.logging_setup import setup_logging
@@ -101,10 +102,13 @@ def main() -> None:
 
     core = AgentCore(cfg=cfg, transport=transport, db=db)
     # Session events flow through AgentCore.emit_event (SQLite first, then batch).
+    providers = build_providers(cfg)
+    if "claude" in providers:
+        core.ask_limits = lambda: read_limits(cfg.agent.claude.exe)
     manager = SessionManager(
         cfg=cfg,
         db=db,
-        providers=build_providers(cfg),
+        providers=providers,
         on_event=core.emit_event,
         max_sessions=cfg.agent.max_sessions,
     )

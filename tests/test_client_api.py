@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from contract_env import NODE, REPLY, Bridge, Env
+from remote_ai_cli.claude_limits import Limit
 from remote_ai_cli.providers.base import ProviderEvent, ProviderStatus
 
 pytestmark = pytest.mark.skipif(NODE is None, reason="node is not installed")
@@ -74,6 +76,22 @@ def test_view_unchanged_does_not_open_the_spreadsheet(env: Env) -> None:
     assert env.bridge.call("opened") == opened
 
 
+def test_outputs_tell_which_command_was_typed_before_them(env: Env) -> None:
+    sid = chat(env, "viec")
+    request = ask_approval(env, sid, "r1")
+    before = env.client_view(sid)
+    env.client_submit("app-00000001", "/ok", session_id=sid, approval_id=request)
+    env.tick()
+    env.claude.finish(sid, "xong")
+    env.tick()
+
+    [prompt] = [c["command_id"] for c in before["commands"] if c["text"] == "viec"]
+    assert before["outputs"][-1]["after"] == prompt
+    news = env.client_view(sid, since=before["rev"])["outputs"]
+    [result] = [o for o in news if o["content"] == "xong"]
+    assert (result["command_id"], result["after"]) == (prompt, "app-00000001")
+
+
 def test_view_keeps_other_sessions_out(env: Env) -> None:
     first = chat(env, "cua a")
     second = chat(env, "cua b")
@@ -92,6 +110,31 @@ def test_heartbeat_moves_last_contact_without_new_rev(env: Env) -> None:
     env.core.heartbeat()
     after = env.client_view(since=before["rev"])
     assert after["unchanged"] is True and after["last_contact"]
+
+
+def test_limits_reach_the_client_with_the_heartbeat(env: Env) -> None:
+    before = env.client_view(chat(env))
+    assert before["limits"] is None  # an agent that never read them
+    env.core.ask_limits = lambda: [
+        Limit("5 giờ", 42.0, datetime(2027, 1, 2, 20, 10, tzinfo=UTC)),
+        Limit("Tuần", 0.0, None),
+    ]
+    env.core.read_limits()
+    assert env.core._limits_thread is not None
+    env.core._limits_thread.join(5)
+    env.client.offline = True
+    env.core.heartbeat()
+    env.client.offline = False
+    env.core.heartbeat()  # a lost heartbeat does not lose the reading
+
+    after = env.client_view(since=before["rev"])
+    assert after["unchanged"] is True and after["limits"]["read_at"]
+    assert after["limits"]["windows"] == [
+        {"label": "5 giờ", "percent": 42, "resets_at": "2027-01-02T20:10:00+00:00"},
+        {"label": "Tuần", "percent": 0, "resets_at": ""},
+    ]
+    env.core.heartbeat()  # without a new reading the last one stays
+    assert env.client_view()["limits"] == after["limits"]
 
 
 def test_view_lists_requests_waiting_in_every_session(env: Env) -> None:

@@ -72,6 +72,10 @@ class Transport(Protocol):
         """Replace the sheet's project list (ids and names, never paths)."""
         ...
 
+    def mirror_limits(self, limits: list[dict[str, Any]]) -> None:
+        """How much of the Claude plan is used. Travels with the next heartbeat."""
+        ...
+
     def flush_pending(self, send_output: Callable[[], bool] | None = None) -> None:
         """Ship queued mirrors in one request; keep them for later on failure.
 

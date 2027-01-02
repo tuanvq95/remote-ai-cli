@@ -17,6 +17,7 @@ function viewStatus_(props) {
     rev: toRev_(props[REV_PROPERTY]),
     last_contact: props.cfg_last_heartbeat || '',
     server_time: new Date().toISOString(),
+    limits: JSON.parse(props.cfg_limits || 'null'),
   };
 }
 
@@ -42,6 +43,15 @@ function handleView_(store, body, props, templates) {
   const lastUsed = {};
   commands.forEach(function (c) {
     if (c.ts > (lastUsed[c.session_id] || '')) lastUsed[c.session_id] = c.ts;
+  });
+
+  // Rows are in the order of their arrival: `after` is the last command typed before an output.
+  const after = {};
+  let lastCommand = '';
+  store.rows.forEach(function (row) {
+    if (row.session_id !== sessionId) return;
+    if (row.kind === 'command') lastCommand = row.row_id;
+    if (row.kind === 'output') after[row.row_id] = lastCommand;
   });
 
   return Object.assign(status, {
@@ -81,7 +91,12 @@ function handleView_(store, body, props, templates) {
       return { command_id: c.row_id, text: c.title, status: c.status, reply: c.reply, ts: c.ts };
     }),
     outputs: sessionId === '' ? [] : store.ofKind('output').filter(isNews).map(function (o) {
-      return { event_id: o.row_id, command_id: o.command_id, content: o.content };
+      return {
+        event_id: o.row_id,
+        command_id: o.command_id,
+        content: o.content,
+        after: after[o.row_id],
+      };
     }),
   });
 }

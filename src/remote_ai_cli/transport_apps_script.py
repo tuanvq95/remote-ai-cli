@@ -102,6 +102,7 @@ class AppsScriptTransport:
         self._pending_sessions: dict[str, dict[str, Any]] = {}
         self._pending_approvals: list[dict[str, Any]] = []
         self._pending_projects: list[dict[str, str]] | None = None
+        self._pending_limits: list[dict[str, Any]] = []
         # Turn results are mirrored from provider reader threads.
         self._lock = threading.Lock()
 
@@ -205,7 +206,13 @@ class AppsScriptTransport:
     # --- mirrors ------------------------------------------------------------------------
 
     def mirror_host(self, row: list[Any]) -> None:
-        self.client.sync(heartbeat=True)
+        limits = self._pending_limits
+        self.client.sync(heartbeat=True, limits=limits)
+        if self._pending_limits is limits:  # not replaced by a newer reading meanwhile
+            self._pending_limits = []
+
+    def mirror_limits(self, limits: list[dict[str, Any]]) -> None:
+        self._pending_limits = limits
 
     def mirror_session(self, session_id: str, row: dict[str, Any]) -> None:
         with self._lock:

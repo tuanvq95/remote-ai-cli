@@ -39,6 +39,7 @@ from remote_ai_cli.approval_manager import (
     STATUS_TIMEOUT,
     ApprovalManager,
 )
+from remote_ai_cli.claude_limits import Limit
 from remote_ai_cli.config import AppConfig
 from remote_ai_cli.db import Database
 from remote_ai_cli.repositories import (
@@ -62,6 +63,8 @@ STATUS_WAITING_APPROVAL = "WAITING_APPROVAL"
 # What the manager window reads to tell how the agent is doing (schema_meta).
 META_READY = "agent_ready"  # when the running agent connected; empty before that
 META_LAST_SYNC = "last_sync"  # last answer from the Web App
+
+LIMITS_SECONDS = 300.0  # each reading starts the Claude CLI
 
 _OutputSink = Callable[[str, str, str], None]
 
@@ -100,6 +103,9 @@ class AgentCore:
         self._sink: _OutputSink | None = None
         # Session manager (M08) — injected so tests can use a fake provider.
         self.manager: SessionManager | None = None
+        # Reads how much of the Claude plan is used; None when Claude is not in use.
+        self.ask_limits: Callable[[], list[Limit]] | None = None
+        self._limits_thread: threading.Thread | None = None
         # Last retention-purge timestamp; -inf so the first flush may purge.
         self._last_purge: float = float("-inf")
 
@@ -118,6 +124,7 @@ class AgentCore:
         last_flush = 0.0
         last_heartbeat = 0.0
         last_approval = 0.0
+        last_limits = float("-inf")
         while not self._stop:
             self.run_local_commands()
             now = time.monotonic()
@@ -132,6 +139,9 @@ class AgentCore:
             if now - last_heartbeat >= self.cfg.host.heartbeat_interval_seconds:
                 self.heartbeat()
                 last_heartbeat = now
+            if now - last_limits >= LIMITS_SECONDS:
+                self.read_limits()
+                last_limits = now
             if now - last_approval >= self.cfg.agent.approval_poll_interval_seconds:
                 self.resume_pending_approvals()
                 self.expire_approvals()
@@ -861,6 +871,21 @@ class AgentCore:
             self.register_host()
         except Exception as exc:
             logger.warning("Heartbeat failed: %s", exc)
+
+    def read_limits(self) -> None:
+        """Ask in the background: the CLI needs seconds. No prompt is sent, so it costs nothing."""
+        ask = self.ask_limits
+        if ask is None or (self._limits_thread is not None and self._limits_thread.is_alive()):
+            return
+
+        def work() -> None:
+            try:
+                self.transport.mirror_limits([limit.to_json() for limit in ask()])
+            except Exception as exc:  # the client keeps showing the last reading and its time
+                logger.info("Claude limits not read: %s", exc)
+
+        self._limits_thread = threading.Thread(target=work, name="claude-limits", daemon=True)
+        self._limits_thread.start()
 
     def register_host(self) -> None:
         now = datetime.now(UTC).isoformat()

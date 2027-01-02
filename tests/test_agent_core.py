@@ -8,6 +8,7 @@ import pytest
 
 from fakes import FUTURE, FakeTransport, remote_cmd
 from remote_ai_cli.agent_core import AgentCore
+from remote_ai_cli.claude_limits import Limit, LimitsError
 from remote_ai_cli.config import (
     AgentConfig,
     AppConfig,
@@ -122,6 +123,20 @@ def test_network_loss_does_not_kill_loop(tmp_path, sheet_cmd) -> None:
     transport.offline = True
     assert core.poll_once() == 0  # no exception escapes
     core.heartbeat()
+
+
+def test_limits_that_cannot_be_read_are_left_out(tmp_path) -> None:
+    core, _db, transport = make_core(tmp_path, [])
+    core.read_limits()  # Claude is not in use
+    assert core._limits_thread is None
+
+    def fail() -> list[Limit]:
+        raise LimitsError("no plan")
+
+    core.ask_limits = fail
+    core.read_limits()
+    core._limits_thread.join(5)
+    assert transport.limits == []
 
 
 def test_run_survives_network_loss_at_start(tmp_path) -> None:
