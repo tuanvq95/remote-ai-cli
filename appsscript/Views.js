@@ -147,7 +147,9 @@ function setPicker_(sheet, row, choices, value) {
   range.setDataValidation(
     SpreadsheetApp.newDataValidation()
       .requireValueInList(choices.slice(-500), true) // Sheets' limit; newest kept
-      .setAllowInvalid(false)
+      // A strict rule makes Sheets block the edit with a popup before onEdit
+      // runs. onPick_ checks every choice itself and redraws the unusable ones.
+      .setAllowInvalid(true)
       .build()
   );
 }

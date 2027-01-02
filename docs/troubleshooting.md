@@ -22,6 +22,7 @@ Dò theo triệu chứng → nguyên nhân → cách sửa. Bắt đầu từ
 | `HTTP 403` | Deployment bị xóa / đổi access | Deploy lại Web App (Execute as Me, Anyone) |
 | Lệnh báo `quá hạn` | AI Server tắt hoặc mất mạng lâu hơn `agent.command_ttl_seconds` (300s) | Gõ lại lệnh, hoặc tăng giá trị này |
 | Chậm / timeout | Apps Script cold start | Bình thường; agent tự retry với backoff. Nếu kéo dài: kiểm tra quota trong Apps Script exec dashboard |
+| Chọn dự án/session báo `vi phạm quy tắc xác thực dữ liệu` | Apps Script đang chạy bản cũ, dropdown chặn giá trị ngoài danh sách | Cập nhật `Views.js`, chạy `setupRai`, rồi **Deploy → Manage deployments → Edit → New version → Deploy** |
 | Lệnh gõ không được nhận | Ô nhập không phải F2 / sheet khác tên | Kiểm tra sheet `Điều khiển`, ô F2; chạy `setupRai` trong editor nếu thiếu |
 
 ## Session có vấn đề

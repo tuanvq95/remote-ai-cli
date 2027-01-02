@@ -44,7 +44,16 @@ function makeSheet(name) {
       getValue: () => read(row, col),
       getValues: () =>
         Array.from({ length: nr }, (_, i) => Array.from({ length: nc }, (_, j) => read(row + i, col + j))),
-      setValue: (v) => (write(row, col, v), self),
+      setValue: (v) => {
+        // Like Sheets: a strict rule refuses anything outside its list.
+        const rule = rules.get(`${row},${col}`);
+        const text = String(v).replace(/^'/, '');
+        if (rule && !rule.allowInvalid && text !== '' && !rule.list.includes(text)) {
+          throw new Error(`the data entered in ${row},${col} violates the data validation rules`);
+        }
+        write(row, col, v);
+        return self;
+      },
       setValues: (values) => {
         values.forEach((line, i) => line.forEach((v, j) => write(row + i, col + j, v)));
         return self;
@@ -86,7 +95,7 @@ function makeSheet(name) {
     hideColumns: () => {},
     setColumnWidth: () => {},
     setFrozenRows: (n) => (sheet.frozenRows = n),
-    choices: (row, col) => rules.get(`${row},${col}`) ?? [],
+    choices: (row, col) => rules.get(`${row},${col}`)?.list ?? [],
   };
   return sheet;
 }
@@ -111,11 +120,11 @@ const ctx = vm.createContext({
   SpreadsheetApp: {
     getActiveSpreadsheet: () => activeSpreadsheet,
     newDataValidation: () => {
-      let list = [];
+      const rule = { list: [], allowInvalid: true };
       const builder = {
-        requireValueInList: (values) => ((list = [...values]), builder),
-        setAllowInvalid: () => builder,
-        build: () => list,
+        requireValueInList: (values) => ((rule.list = [...values]), builder),
+        setAllowInvalid: (allow) => ((rule.allowInvalid = allow), builder),
+        build: () => rule,
       };
       return builder;
     },
