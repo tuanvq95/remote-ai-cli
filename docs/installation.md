@@ -6,23 +6,32 @@
 
 ## 1. Cài đặt một lần
 
+**Bấm đúp `setup.cmd`** ở thư mục gốc của repo. Không cần quyền quản trị.
+
+Chuẩn bị sẵn: link Web App (`/exec`) và `AGENT_TOKEN`. Claude Code hoặc Codex đã
+cài và đã đăng nhập bằng tài khoản Windows này.
+
+| Bước | Script làm | Bạn làm |
+|---|---|---|
+| 1. Python | Tìm Python ≥ 3.11, tạo `.venv` | Đồng ý cài bằng winget nếu chưa có |
+| 2. Thư viện | `pip install -e .`, tạo `data/`, `logs/`, `backups/` | — |
+| 3. Kết nối và dự án | Thử kết nối thật rồi mới lưu `.env`; ghi dự án vào `config.yaml` | Dán link và mã, chọn thư mục dự án |
+| 4. Tự chạy | Đăng ký Task Scheduler `RAI-Agent`, chạy khi đăng nhập Windows | — |
+| 5. Khởi động | Bật agent, chờ tới khi kết nối được (tối đa 2 phút) | — |
+
+Chạy lại lúc nào cũng được: phần đang chạy tốt được giữ nguyên, agent được khởi
+động lại. Dùng cách này để thêm dự án hoặc đổi kết nối.
+
+Chạy từ PowerShell thay cho bấm đúp:
+
 ```powershell
-cd d:\_Project\GitClone\remote-ai-cli
 powershell -ExecutionPolicy Bypass -File scripts\install.ps1
 ```
 
-Script làm gì (idempotent, chạy lại được khi upgrade):
-
-1. Kiểm tra Python ≥ 3.11
-2. Tạo `.venv` + `pip install -e .`
-3. Tạo `.env` từ `.env.example` (nếu chưa có) — **bắt buộc điền**
-   `RAI_WEBAPP_URL` + `RAI_AGENT_TOKEN`
-4. Tạo thư mục `data/`, `logs/`, `backups/`
-5. Health check import
-6. Đăng ký Task Scheduler `RAI-Agent` (khởi động khi user đăng nhập,
-   watchdog tự restart sau 5s khi crash)
-
 ## 2. Cấu hình
+
+`setup.cmd` đã điền `.env` và `agent.projects`. Chỉ sửa tay khi cần đổi mục khác,
+rồi khởi động lại agent.
 
 `.env` (secret, KHÔNG commit):
 

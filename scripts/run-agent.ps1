@@ -1,5 +1,5 @@
 # Agent runner: launches rai-agent with a watchdog loop.
-# Used by Task Scheduler (hidden window). Exit only when stop.flag exists
+# Used by Task Scheduler (no window). Exit only when stop.flag exists
 # or the venv python is gone - crashes auto-restart after 5s.
 
 $ErrorActionPreference = "SilentlyContinue"

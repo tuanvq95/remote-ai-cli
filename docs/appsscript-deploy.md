@@ -26,7 +26,7 @@ Chạy một lần trên Google Sheet của bạn. Code nằm trong [appsscript/
    mặc định còn trống (`Sheet1`, …) bị xóa.
    Sau đó, mỗi lần agent trên AI Server khởi động và kết nối được, bố cục tự được dựng/sửa
    lại (action `setup`). Bước tự động này không xóa sheet nào.
-3. Mở **Project Settings → Script properties**. `setupRai` lưu `SPREADSHEET_ID` của Sheet vừa tạo và sinh `AGENT_TOKEN` khi chưa có. Đối chiếu ID với phần giữa `/d/` và `/edit` trong URL của Sheet. Sao chép giá trị `AGENT_TOKEN` vào `.env` AI Server ở dòng `RAI_AGENT_TOKEN`.
+3. Mở **Project Settings → Script properties**. `setupRai` lưu `SPREADSHEET_ID` của Sheet vừa tạo và sinh `AGENT_TOKEN` khi chưa có. Đối chiếu ID với phần giữa `/d/` và `/edit` trong URL của Sheet. Giữ lại giá trị `AGENT_TOKEN` để dán khi chạy `setup.cmd` trên AI Server.
 4. `setupRai` cũng sinh `CLIENT_TOKEN` cho tab Claude trong All-in-One Messenger. Mã này chỉ gửi lệnh và đọc hội thoại được (`submit`, `view`); `AGENT_TOKEN` chỉ dùng cho AI Server (`sync`, `claim`, `setup`). Đừng dùng lẫn hai mã.
 
 Khi kiểm thử chuyển từ bản cũ, dùng bản sao có thể khôi phục trước khi chạy `setupRai`. Hành động này xóa các tab cũ mang tên `SESSION`, `Lệnh`, `Duyệt`.
@@ -44,7 +44,7 @@ Khi kiểm thử chuyển từ bản cũ, dùng bản sao có thể khôi phục
 1. Apps Script → **Deploy → New deployment**.
 2. Chọn loại **Web app**.
 3. **Execute as:** Me. **Who has access:** Anyone.
-4. Deploy rồi sao chép **Web app URL** kết thúc bằng `/exec` vào `.env` AI Server ở dòng `RAI_WEBAPP_URL`. Khi cập nhật deployment hiện có, chọn **Manage deployments → Edit → New version → Deploy**. [Google Apps Script Web Apps](https://developers.google.com/apps-script/guides/web#deploy_a_script_as_a_web_app)
+4. Deploy rồi sao chép **Web app URL** kết thúc bằng `/exec` để dán khi chạy `setup.cmd` trên AI Server. Khi cập nhật deployment hiện có, chọn **Manage deployments → Edit → New version → Deploy**. [Google Apps Script Web Apps](https://developers.google.com/apps-script/guides/web#deploy_a_script_as_a_web_app)
 
 ## 4. Kiểm tra token
 

@@ -41,6 +41,7 @@ Sheets API. Trạng thái cục bộ: SQLite.
 │   └── db.py                # SQLite (WAL, lock, migration)
 ├── appsscript/              # Apps Script (Client): WebAppApi, DataStore, Views, OnEdit, Setup
 │   └── tests/               # node --test cho logic thuần
+├── setup.cmd                # cài AI Server bằng một lần bấm đúp
 ├── scripts/                 # install / run / stop / health-check / upgrade
 ├── docs/                    # appsscript-deploy, installation, user-guide, troubleshooting
 └── tests/                   # pytest (chạy bằng .venv)
@@ -49,7 +50,7 @@ Sheets API. Trạng thái cục bộ: SQLite.
 ## Bắt đầu nhanh
 
 1. Deploy Apps Script: [docs/appsscript-deploy.md](docs/appsscript-deploy.md)
-2. Cài agent trên AI Server: [docs/installation.md](docs/installation.md)
+2. Cài agent trên AI Server: bấm đúp `setup.cmd`. Chi tiết: [docs/installation.md](docs/installation.md)
 3. Cách dùng: [docs/user-guide.md](docs/user-guide.md)
 
 ## Phát triển

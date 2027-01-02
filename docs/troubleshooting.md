@@ -7,8 +7,9 @@ Dò theo triệu chứng → nguyên nhân → cách sửa. Bắt đầu từ
 
 | Triệu chứng | Nguyên nhân | Sửa |
 |---|---|---|
-| Task không chạy | Chưa install / task bị xóa | `scripts\install.ps1` |
-| Task Running nhưng không có process | `.env` thiếu/sai | Điền `.env` (RAI_WEBAPP_URL + RAI_AGENT_TOKEN), xem [installation.md](installation.md) §2 |
+| Task không chạy | Chưa install / task bị xóa | Bấm đúp `setup.cmd` |
+| Task Running nhưng không có process | `.env` thiếu/sai | Chạy lại `setup.cmd` để nhập lại link và mã |
+| Lệnh đứng mãi ở `chờ`, task ở `Ready` | Agent không chạy. Bản cài cũ để agent trong một cửa sổ PowerShell, đóng cửa sổ là agent tắt | Chạy lại `setup.cmd`, agent sẽ chạy không có cửa sổ |
 | Agent crash vòng lặp | Dependency vỡ sau upgrade | `scripts\upgrade.ps1`; nếu vẫn lỗi: `pip install -e .` thủ công trong `.venv` |
 | `data/stop.flag` tồn tại | stop-agent chạy rồi không start lại | Xóa flag + `Start-ScheduledTask -TaskName RAI-Agent` |
 
