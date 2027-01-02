@@ -57,9 +57,9 @@ agent:
   #   - D:\_Project
   project_root_dirs: []
 
-  # M11: commands that must wait for /ok or /no before
+  # M11: commands that must wait for /ok <id> or /no <id> before
   # executing. Empty = none (whitelist + TTL already gate everything else).
-  # e.g. [TERMINATE] — /end then waits for /ok or /no on the sheet.
+  # e.g. [TERMINATE] — /end then waits for the decision in the sheet.
   approve_actions: []
   # Command-level approval TTL: PENDING approvals older than this are TIMEOUT.
   approval_timeout_seconds: 600
@@ -70,22 +70,24 @@ agent:
     enabled: true
     # Empty = auto-detect (%APPDATA%\npm\...\claude.exe, then PATH).
     exe: ""
-    # "" = CLI default. For unattended remote runs consider "plan" or "dontAsk"
-    # so a permission prompt cannot hang the session.
+    # "" = CLI default. Permission prompts go to the sheet (request ID in F3).
+    # "dontAsk" denies instead of asking; "acceptEdits" lets edits through.
     permission_mode: ""
     # e.g. [Read, Grep, Bash] — empty = CLI default (full tool set).
     allowed_tools: []
     startup_timeout_seconds: 15
+    # A tool call that needs permission waits this long for a decision,
+    # then it is denied.
+    approval_timeout_seconds: 600
 
   # M07: Codex adapter (codex app-server JSON-RPC — see spikes/s6 report).
   codex:
     enabled: true
     # Empty = auto-detect (%APPDATA%\npm\codex.cmd, then PATH).
     exe: ""
-    # "never" = unattended (no mid-turn prompts). "on-request" = codex asks
-    # approval mid-turn; those requests now create approvals rows (S4/B5)
-    # answered with /ok /no from the sheet.
-    approval_policy: never
+    # "on-request" = codex asks when it needs to leave the sandbox; answered
+    # from the sheet with the request ID. "never" = unattended, nothing is asked.
+    approval_policy: on-request
     # "read-only" | "workspace-write" | "danger-full-access"
     sandbox: workspace-write
     # Empty = CLI default model.

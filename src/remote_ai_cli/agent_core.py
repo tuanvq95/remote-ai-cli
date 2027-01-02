@@ -34,6 +34,8 @@ from remote_ai_cli.approval_manager import (
     STATUS_APPROVED,
     STATUS_DENIED,
     STATUS_PENDING,
+    STATUS_RESPONDING,
+    STATUS_RESPONSE_UNCONFIRMED,
     STATUS_TIMEOUT,
     ApprovalManager,
 )
@@ -77,12 +79,14 @@ class AgentCore:
             timeout_seconds=cfg.agent.approval_timeout_seconds,
             on_event=self.emit_event,
             provider_timeout_seconds=cfg.agent.codex.approval_timeout_seconds,
+            claude_timeout_seconds=cfg.agent.claude.approval_timeout_seconds,
         )
         # Guards command completion against turn results from reader threads.
         self._turn_lock = threading.Lock()
         self._ended_turns: set[str] = set()
         # Last session state sent to the sheet, to mirror only changes.
         self._mirrored: dict[str, tuple[str, ...]] = {}
+        self._recover_approval_mirrors = True
         self._stop = False
         # Last time any session activity happened (adaptive polling, S3-3).
         self._last_activity: float = time.monotonic()
@@ -99,6 +103,7 @@ class AgentCore:
         self._reconcile_boot()
         if self.manager is not None:
             self.manager.reconcile_boot()
+        self.mirror_projects()
         self.heartbeat()
         logger.info("AgentCore running: host=%s", self.cfg.host.id)
 
@@ -181,11 +186,21 @@ class AgentCore:
                 )
         # M11: whatever was waiting for these approvals died with the old
         # process — expire them so the UI does not show ghosts.
-        timed_out = self.approvals.expire_timeouts(everything=True)
-        for row in timed_out:
+        for row in self.approvals.expire_timeouts(everything=True):
             self.transport.mirror_approval_decided(
-                row["approval_id"], STATUS_TIMEOUT, str(row["decided_by"] or "")
+                row["approval_id"], row["status"], str(row["decided_by"] or "")
             )
+
+    def mirror_projects(self) -> None:
+        """Queue the whitelist for the sheet's picker. It only changes on restart."""
+        rows = self.db.query(
+            "SELECT project_id, name FROM projects WHERE allowed = 1 AND host_id = ? "
+            "ORDER BY project_id",
+            (self.cfg.host.id,),
+        )
+        self.transport.mirror_projects(
+            [{"project_id": str(r["project_id"]), "name": str(r["name"] or "")} for r in rows]
+        )
 
     # --- command loop ----------------------------------------------------------
 
@@ -197,6 +212,8 @@ class AgentCore:
             logger.warning("Command poll failed: %s", exc)
             return 0
 
+        if self._recover_approval_mirrors:
+            self._restore_approval_mirrors()
         executed = 0
         for rcmd in remote_cmds:
             is_new = self.cmd_repo.upsert_from_sheet(
@@ -224,6 +241,21 @@ class AgentCore:
                 executed += 1
         self._flush_transport()
         return executed
+
+    def _restore_approval_mirrors(self) -> None:
+        """Resend terminal decisions the Sheet missed before the agent restarted."""
+        pending_ids = self.transport.pending_approval_ids
+        if pending_ids is None:
+            return
+        for approval_id in pending_ids:
+            row = self.approvals.get(approval_id)
+            if row is None or row["host_id"] != self.cfg.host.id:
+                continue
+            if row["status"] not in (STATUS_PENDING, STATUS_RESPONDING):
+                self.transport.mirror_approval_decided(
+                    approval_id, row["status"], str(row["decided_by"] or "")
+                )
+        self._recover_approval_mirrors = False
 
     def _remirror(self, command_id: str) -> None:
         """Still offered as pending: the sheet missed our status update."""
@@ -364,7 +396,7 @@ class AgentCore:
                 self.transport.mirror_approval_new(dict(approval_row) if approval_row else {})
                 self.reply(
                     row,
-                    f"[chờ duyệt] {action} — gõ /ok hoặc /no "
+                    f"[chờ duyệt] {action} — xem dòng 3 rồi gõ /ok <mã> hoặc /no <mã> "
                     f"(hết hạn sau {self.cfg.agent.approval_timeout_seconds}s)",
                 )
         return approval_id
@@ -392,7 +424,7 @@ class AgentCore:
                     self.cmd_repo.finish(row["command_id"], STATUS_FAILED, error=str(exc))
                     self.transport.mark_finished(row["sheet_row"], STATUS_FAILED, error=str(exc))
                     finished += 1
-            elif status in (STATUS_DENIED, STATUS_TIMEOUT):
+            elif status in (STATUS_DENIED, STATUS_TIMEOUT, STATUS_RESPONSE_UNCONFIRMED):
                 # A TIMEOUT approval is never "executed": the decision may have
                 # arrived after the deadline; re-deciding an expired approval
                 # is impossible, so the command fails cleanly (E2E-16).
@@ -400,22 +432,27 @@ class AgentCore:
                 self.cmd_repo.finish(row["command_id"], STATUS_FAILED, error=reason)
                 self.transport.mark_finished(row["sheet_row"], STATUS_FAILED, error=reason)
                 finished += 1
-            # still PENDING: leave parked, next tick re-checks
+            # No final decision: leave parked, next tick re-checks.
         return finished
 
     def expire_approvals(self) -> None:
         """Time out unanswered approvals."""
         for row in self.approvals.expire_timeouts():
-            self.transport.mirror_approval_decided(
-                row["approval_id"], STATUS_TIMEOUT, str(row["decided_by"] or "")
-            )
-            self.approvals.audit(row["approval_id"], f"[approval] {row['approval_id']} -> TIMEOUT")
-            if row["provider_approval_id"] and self.manager is not None:
-                # Unanswered mid-turn request: decline so the turn can go on.
-                try:
-                    self.manager.approve(row["session_id"], row["provider_approval_id"], "deny")
-                except Exception as exc:
-                    logger.warning("Auto-deny of %s failed: %s", row["approval_id"], exc)
+            self._expire_approval(row)
+
+    def _expire_approval(self, row: sqlite3.Row) -> None:
+        self._publish_approval_decision(
+            row["approval_id"], STATUS_TIMEOUT, str(row["decided_by"] or "")
+        )
+        if row["provider_approval_id"] and self.manager is not None:
+            try:
+                self.manager.approve(row["session_id"], row["provider_approval_id"], "deny")
+            except Exception as exc:
+                logger.warning("Auto-deny of %s failed: %s", row["approval_id"], exc)
+                message = "[hết hạn duyệt] không xác nhận được phản hồi từ chối tới CLI"
+            else:
+                message = "[hết hạn duyệt] đã tự từ chối"
+            self.emit_event(row["session_id"], "reply", message)
 
     # --- validation / dispatch ---------------------------------------------------
 
@@ -516,7 +553,8 @@ class AgentCore:
             self.reply(
                 row,
                 "Lệnh: /new <dự án> <claude|codex> [tên] · /open <số> · /status · /stop · "
-                "/end · /resume · /mode <chế độ> · /ok · /no · /projects",
+                "/end · /resume · /mode <chế độ> · /clear · /compact · /context · "
+                "/model [tên] · /ok <mã> · /no <mã> · /projects",
             )
             return
 
@@ -556,7 +594,8 @@ class AgentCore:
             self.reply(
                 row,
                 f"{info['title'] or session_id[:8]} · {info['project_id']} · {info['provider']} · "
-                f"{info['status']} · chế độ {info['mode'] or 'mặc định'}",
+                f"{info['status']} · chế độ {info['mode'] or 'mặc định'}"
+                + manager.usage(session_id),
             )
         elif name == "/stop":
             manager.interrupt(session_id)
@@ -571,27 +610,33 @@ class AgentCore:
             mode = str(payload.get("mode", ""))
             manager.set_mode(session_id, mode)
             self.reply(row, f"Đã đổi chế độ: {mode}")
+        elif name == "/clear":
+            manager.clear(session_id)
+            self.reply(row, "Đã xóa ngữ cảnh, bắt đầu hội thoại mới")
+        elif name in ("/compact", "/context", "/model"):
+            # A turn of its own: the provider's answer lands on this command.
+            text = " ".join([name, *[str(a) for a in payload.get("args") or []]])
+            manager.send_prompt(session_id, text, ref=row["command_id"])
         elif name in ("/ok", "/no"):
             action = "APPROVE" if name == "/ok" else "DENY"
-            self._handle_approval_decision(
-                action, {"approval_id": self._pending_approval_id(session_id)}
-            )
+            approval_id = str(payload.get("approval_id") or "")
+            self._check_approval(session_id, approval_id)
+            self._handle_approval_decision(action, {"approval_id": approval_id})
             self.reply(row, "Đã đồng ý" if name == "/ok" else "Đã từ chối")
         else:
             raise SessionError(f"Lệnh không hỗ trợ: {name}")
         self.resume_pending_approvals()
 
-    def _pending_approval_id(self, session_id: str) -> str:
-        row = self.db.one(
-            """SELECT approval_id FROM approvals
-               WHERE host_id = ? AND status = 'PENDING'
-                 AND (session_id = ? OR session_id = '')
-               ORDER BY created_at DESC LIMIT 1""",
-            (self.cfg.host.id, session_id),
-        )
-        if row is None:
-            raise SessionError("Không có hành động nào đang chờ duyệt")
-        return str(row["approval_id"])
+    def _check_approval(self, session_id: str, approval_id: str) -> None:
+        """/ok and /no answer the request machine B was shown, and no other."""
+        row = self.approvals.get(approval_id)
+        if (
+            row is None
+            or row["status"] != STATUS_PENDING
+            or row["host_id"] != self.cfg.host.id
+            or row["session_id"] not in (session_id, "")
+        ):
+            raise SessionError("Yêu cầu đã hết hiệu lực — xem lại dòng 3 rồi gõ lại")
 
     def record_provider_approval(self, session_id: str, provider: str, event: Any) -> None:
         """B5/S4-2: a provider mid-turn approval request gets an approvals row.
@@ -606,8 +651,15 @@ class AgentCore:
             detail=str(getattr(event, "text", "") or "")[:4000],
         )
         row = self.approvals.get(approval_id)
-        if row is not None:
+        if row is not None and row["status"] == STATUS_PENDING:
             self.transport.mirror_approval_new(dict(row))
+
+    def void_provider_approvals(self, session_id: str, provider_approval_id: str = "") -> None:
+        """Close requests nobody can answer any more, so the sheet stops asking."""
+        for row in self.approvals.pending_provider(session_id, provider_approval_id):
+            final = self.approvals.decide(row["approval_id"], STATUS_DENIED, decided_by="agent")
+            if final is not None:
+                self.transport.mirror_approval_decided(row["approval_id"], final, "agent")
 
     def _handle_create_session(
         self, manager: SessionManager, payload: dict[str, Any], row: sqlite3.Row | None = None
@@ -642,37 +694,34 @@ class AgentCore:
         if not approval_id:
             raise SessionError("APPROVE/DENY requires payload.approval_id")
         decided_by = str(payload.get("decided_by", ""))
-        decision = "APPROVED" if action == "APPROVE" else "DENIED"
-
-        row = self.approvals.get(approval_id)
+        decision = STATUS_APPROVED if action == "APPROVE" else STATUS_DENIED
+        row = self.approvals.begin_decision(approval_id, decision, decided_by)
         if row is None:
             raise SessionError(f"Approval {approval_id} not pending — cannot {action.lower()}")
-        provider_approval = str(
-            row["provider_approval_id"] or payload.get("provider_approval_id", "")
-        )
-        sess_id = str(row["session_id"] or payload.get("session_id", ""))
+        if row["status"] == STATUS_TIMEOUT:
+            self._expire_approval(row)
+            raise SessionError("Yêu cầu duyệt đã quá hạn")
 
-        # 1. Provider-level (mid-turn) approval: answer the provider directly.
-        manager = self.manager
-        if manager is not None and provider_approval and sess_id:
-            decision_word = "approve" if action == "APPROVE" else "deny"
-            manager.approve(sess_id, provider_approval, decision_word)
-            # Record the decision on the row too, so the approvals table and
-            # the sheet agree on what happened (audit + UI).
-            final = self.approvals.decide(approval_id, decision, decided_by=decided_by)
-            self.approvals.audit(
-                approval_id,
-                f"[approval] {approval_id} -> {final or decision} (provider, by {decided_by})",
-            )
-            self.transport.mirror_approval_decided(approval_id, final or decision, decided_by)
-            return
+        if row["status"] == STATUS_RESPONDING:
+            try:
+                if self.manager is None:
+                    raise SessionError("Agent chưa khởi động CLI")
+                self.manager.approve(row["session_id"], row["provider_approval_id"], decision)
+            except Exception as exc:
+                uncertain = self.approvals.finish_response(
+                    approval_id, STATUS_RESPONSE_UNCONFIRMED, decided_by
+                )
+                if uncertain is not None:
+                    self._publish_approval_decision(approval_id, uncertain, decided_by)
+                raise SessionError("Không xác nhận được CLI đã nhận quyết định duyệt") from exc
+            if self.approvals.finish_response(approval_id, decision, decided_by) is None:
+                raise SessionError("Không xác nhận được trạng thái quyết định duyệt")
 
-        # 2. Command-level approval: record the decision.
-        final = self.approvals.decide(approval_id, decision, decided_by=decided_by)
-        if final is None:
-            raise SessionError(f"Approval {approval_id} not pending — cannot {action.lower()}")
-        self.approvals.audit(approval_id, f"[approval] {approval_id} -> {final} (by {decided_by})")
-        self.transport.mirror_approval_decided(approval_id, final, decided_by)
+        self._publish_approval_decision(approval_id, decision, decided_by)
+
+    def _publish_approval_decision(self, approval_id: str, status: str, decided_by: str) -> None:
+        self.approvals.audit(approval_id, f"[approval] {approval_id} -> {status} (by {decided_by})")
+        self.transport.mirror_approval_decided(approval_id, status, decided_by)
 
     # --- output loop -------------------------------------------------------------
 

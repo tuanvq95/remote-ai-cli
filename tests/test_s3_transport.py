@@ -130,6 +130,39 @@ def test_transport_decodes_control_and_unknown() -> None:
     assert cmds[1].action == "UNKNOWN_COMMAND"
 
 
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ("/approval-confirm approve apr-1", {"name": "/ok", "approval_id": "apr-1"}),
+        (
+            "/approval-confirm deny apr-1 chưa xác nhận",
+            {"name": "/no", "approval_id": "apr-1", "reason": "chưa xác nhận"},
+        ),
+    ],
+)
+def test_transport_decodes_bound_approval(content: str, expected: dict[str, str]) -> None:
+    row = {"content": content, "approval_id": "apr-1"}
+    assert AppsScriptTransport._decode(row) == ("CONTROL", expected)
+    # The parser used by older agents never recognizes the new wire command.
+    assert classify_typed(content) == ("UNKNOWN_COMMAND", {"text": content})
+
+
+@pytest.mark.parametrize(
+    ("content", "approval_id"),
+    [
+        ("/ok", ""),
+        ("/ok apr-1", "apr-1"),
+        ("/no lý do", "apr-1"),
+        ("/approval-confirm approve apr-1", "apr-2"),
+        ("/approval-confirm deny apr-1", ""),
+        ("/approval-confirm approve apr-1 extra", "apr-1"),
+    ],
+)
+def test_transport_rejects_unbound_approval(content: str, approval_id: str) -> None:
+    row = {"content": content, "approval_id": approval_id}
+    assert AppsScriptTransport._decode(row) == ("UNKNOWN_COMMAND", {"text": content})
+
+
 def test_transport_mirrors_batched() -> None:
     client = FakeClient([])
     transport = AppsScriptTransport(client, host_id="h1")  # type: ignore[arg-type]

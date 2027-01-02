@@ -14,15 +14,22 @@ const HELP_TEXT = [
   '/stop — ngắt lượt đang chạy, giữ session',
   '/end — đóng session',
   '/resume — mở lại session đã đóng hoặc lỗi',
+  '/clear — xóa ngữ cảnh, bắt đầu hội thoại mới trong session này',
+  '/compact — nén ngữ cảnh',
+  '/context — xem mức dùng ngữ cảnh',
+  '/model [tên] — xem hoặc đổi model',
   '/mode <chế độ> — Claude: plan, dontAsk, default, acceptEdits; Codex: read-only, workspace-write',
-  '/ok — đồng ý hành động đang chờ duyệt',
-  '/no [lý do] — từ chối hành động đang chờ duyệt',
+  '/ok <mã duyệt> — đồng ý yêu cầu có mã ở ô F3',
+  '/no <mã duyệt> [lý do] — từ chối yêu cầu có mã ở ô F3',
   'Dòng không bắt đầu bằng / là prompt gửi cho AI. Lệnh mẫu ở vùng phải dùng {noidung}.',
 ].join('\n');
 
-const NEEDS_SESSION = new Set(['/status', '/stop', '/end', '/resume', '/mode', '/ok', '/no']);
+const NEEDS_SESSION = new Set([
+  '/status', '/stop', '/end', '/resume', '/mode', '/ok', '/no',
+  '/clear', '/compact', '/context', '/model',
+]);
 
-function submitCommand_(store, text, templates) {
+function submitCommand_(store, text, templates, hasEditValue) {
   const parsed = parseCommand(text);
   if (!parsed) return;
   const open = getOpenSession_();
@@ -87,6 +94,20 @@ function submitCommand_(store, text, templates) {
     setOpenSession_(sessionId);
   } else if (NEEDS_SESSION.has(parsed.name) && !session) {
     return reject(noSession);
+  } else if (parsed.name === '/ok' || parsed.name === '/no') {
+    const args = parsed.args.match(/^(\S+)(?:\s+([\s\S]+))?$/);
+    if (!hasEditValue || !args || (parsed.name === '/ok' && args[2])) {
+      return reject('Nhập /ok <mã duyệt> hoặc /no <mã duyệt> [lý do] theo ghi chú ở ô F3');
+    }
+    const [, approvalId, reason] = args;
+    const approval = store.find('approval', 'approval_id', approvalId);
+    if (!approval || approval.status !== 'PENDING' || approval.session_id !== open) {
+      return reject('Yêu cầu đã hết hiệu lực hoặc thuộc session khác — xem lại ô F3');
+    }
+    const decision = parsed.name === '/ok' ? 'approve' : 'deny';
+    // The old agent treats this wire command as unknown instead of choosing a request.
+    record.content = '/approval-confirm ' + decision + ' ' + approvalId + (reason ? ' ' + reason : '');
+    record.approval_id = approvalId;
   }
   store.add(record);
 }

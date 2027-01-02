@@ -51,6 +51,8 @@ class ClaudeConfig(BaseModel):
     # Restrict tools, e.g. ["Read", "Grep", "Bash(git:*)"]. Empty = CLI default.
     allowed_tools: list[str] = Field(default_factory=list)
     startup_timeout_seconds: float = Field(default=15.0, ge=2.0)
+    # How long a permission request may stay unanswered before auto-deny.
+    approval_timeout_seconds: float = Field(default=600.0, ge=5.0)
 
 
 class CodexConfig(BaseModel):
@@ -61,7 +63,7 @@ class CodexConfig(BaseModel):
     exe: str = ""
     # thread/start approvalPolicy: "never" (unattended) | "on-request" (ask us
     # mid-turn, wired to the M11 approval workflow) | "untrusted".
-    approval_policy: str = "never"
+    approval_policy: str = "on-request"
     # thread/start sandbox: "read-only" | "workspace-write" | "danger-full-access".
     sandbox: str = "workspace-write"
     model: str = ""

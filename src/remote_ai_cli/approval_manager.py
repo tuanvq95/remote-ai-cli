@@ -29,6 +29,13 @@ STATUS_PENDING = "PENDING"
 STATUS_APPROVED = "APPROVED"
 STATUS_DENIED = "DENIED"
 STATUS_TIMEOUT = "TIMEOUT"
+STATUS_RESPONDING = "RESPONDING"
+STATUS_RESPONSE_UNCONFIRMED = "RESPONSE_UNCONFIRMED"
+
+_IS_EXPIRED = """created_at <= CASE
+    WHEN provider_approval_id = '' THEN ?
+    WHEN action = 'PROVIDER:claude' THEN ?
+    ELSE ? END"""
 
 _OutputSink = Callable[[str, str, str], None]
 
@@ -45,12 +52,14 @@ class ApprovalManager:
         timeout_seconds: int = 600,
         on_event: _OutputSink | None = None,
         provider_timeout_seconds: float | None = None,
+        claude_timeout_seconds: float | None = None,
     ) -> None:
         self.db = db
         self.host_id = host_id
         self.timeout_seconds = timeout_seconds
         # Mid-turn provider requests block a running turn: own, shorter limit.
         self.provider_timeout_seconds = provider_timeout_seconds or timeout_seconds
+        self.claude_timeout_seconds = claude_timeout_seconds or self.provider_timeout_seconds
         self._on_event = on_event
 
     # --- SQLite CRUD ---------------------------------------------------------
@@ -104,8 +113,8 @@ class ApprovalManager:
         existing = self.db.one(
             """SELECT approval_id FROM approvals
                WHERE provider_approval_id = ? AND session_id = ? AND host_id = ?
-                 AND status = ?""",
-            (provider_approval_id, session_id, self.host_id, STATUS_PENDING),
+                 AND status IN (?, ?)""",
+            (provider_approval_id, session_id, self.host_id, STATUS_PENDING, STATUS_RESPONDING),
         )
         if existing is not None:
             return str(existing["approval_id"])
@@ -128,6 +137,24 @@ class ApprovalManager:
             (command_id, self.host_id, STATUS_PENDING),
         )
 
+    def pending_provider(
+        self, session_id: str, provider_approval_id: str = ""
+    ) -> list[sqlite3.Row]:
+        """Unanswered mid-turn requests of one session (all, or one by id)."""
+        return self.db.query(
+            """SELECT * FROM approvals
+               WHERE host_id = ? AND session_id = ? AND status = ?
+                 AND provider_approval_id != '' AND command_id = ''
+                 AND (? = '' OR provider_approval_id = ?)""",
+            (
+                self.host_id,
+                session_id,
+                STATUS_PENDING,
+                provider_approval_id,
+                provider_approval_id,
+            ),
+        )
+
     def decide(
         self,
         approval_id: str,
@@ -138,12 +165,6 @@ class ApprovalManager:
 
         Returns the resulting status when a transition happened, else None.
         """
-        row = self.get(approval_id)
-        if row is None:
-            logger.warning("Approval %s unknown — ignoring decision", approval_id)
-            return None
-        if row["status"] != STATUS_PENDING:
-            return None  # already decided; idempotent
         status = decision.strip().upper()
         if status == "APPROVED":
             final = STATUS_APPROVED
@@ -152,34 +173,99 @@ class ApprovalManager:
         else:
             logger.warning("Approval %s: unrecognized decision %r", approval_id, decision)
             return None
-        self.db.execute(
+        return self._transition(approval_id, STATUS_PENDING, final, decided_by)
+
+    def begin_decision(
+        self, approval_id: str, decision: str, decided_by: str = ""
+    ) -> sqlite3.Row | None:
+        """Check the deadline and reserve a provider response in one update."""
+        with self.db.transaction() as cursor:
+            now = time.time()
+            cursor.execute(
+                f"""UPDATE approvals SET status = CASE
+                           WHEN {_IS_EXPIRED} THEN ?
+                           WHEN provider_approval_id != '' THEN ?
+                           ELSE ? END,
+                       decided_by = ?, decided_at = ?
+                   WHERE approval_id = ? AND host_id = ? AND status = ?""",
+                (
+                    *self._cutoffs(now),
+                    STATUS_TIMEOUT,
+                    STATUS_RESPONDING,
+                    decision,
+                    decided_by,
+                    datetime.fromtimestamp(now, tz=UTC).isoformat(),
+                    approval_id,
+                    self.host_id,
+                    STATUS_PENDING,
+                ),
+            )
+            if cursor.rowcount != 1:
+                return None
+            row: sqlite3.Row = cursor.execute(
+                "SELECT * FROM approvals WHERE approval_id = ?", (approval_id,)
+            ).fetchone()
+            return row
+
+    def finish_response(self, approval_id: str, status: str, decided_by: str) -> str | None:
+        """Finalize the one response reserved by begin_decision."""
+        return self._transition(approval_id, STATUS_RESPONDING, status, decided_by)
+
+    def _transition(
+        self, approval_id: str, previous: str, status: str, decided_by: str
+    ) -> str | None:
+        cursor = self.db.execute(
             """UPDATE approvals SET status = ?, decided_by = ?, decided_at = ?
-               WHERE approval_id = ?""",
-            (final, decided_by, _now(), approval_id),
+               WHERE approval_id = ? AND host_id = ? AND status = ?""",
+            (status, decided_by, _now(), approval_id, self.host_id, previous),
         )
-        return final
+        return status if cursor.rowcount == 1 else None
+
+    def _cutoffs(self, now: float) -> tuple[str, str, str]:
+        return (
+            datetime.fromtimestamp(now - self.timeout_seconds, tz=UTC).isoformat(),
+            datetime.fromtimestamp(now - self.claude_timeout_seconds, tz=UTC).isoformat(),
+            datetime.fromtimestamp(now - self.provider_timeout_seconds, tz=UTC).isoformat(),
+        )
 
     def expire_timeouts(self, everything: bool = False) -> list[sqlite3.Row]:
-        """Mark PENDING approvals older than timeout as TIMEOUT. Returns them.
-        `everything` ignores the age (boot: nothing is waiting anymore)."""
-        now = time.time()
-        cutoff = datetime.fromtimestamp(now - self.timeout_seconds, tz=UTC).isoformat()
-        provider_cutoff = datetime.fromtimestamp(
-            now - self.provider_timeout_seconds, tz=UTC
-        ).isoformat()
-        rows = self.db.query(
-            """SELECT * FROM approvals
-               WHERE host_id = ? AND status = ?
-                 AND (? OR created_at < CASE WHEN provider_approval_id = '' THEN ? ELSE ? END)""",
-            (self.host_id, STATUS_PENDING, everything, cutoff, provider_cutoff),
-        )
-        for row in rows:
-            self.db.execute(
-                """UPDATE approvals SET status = ?, decided_at = ?
-                   WHERE approval_id = ?""",
-                (STATUS_TIMEOUT, _now(), row["approval_id"]),
-            )
-        return rows
+        """Return the rows that expired. At boot also settle unfinished responses."""
+        with self.db.transaction() as cursor:
+            now = time.time()
+            decided_at = datetime.fromtimestamp(now, tz=UTC).isoformat()
+            rows = cursor.execute(
+                f"""SELECT approval_id, status FROM approvals WHERE host_id = ? AND (
+                       (status = ? AND (? OR {_IS_EXPIRED}))
+                       OR (? AND status = ?)
+                   )""",
+                (
+                    self.host_id,
+                    STATUS_PENDING,
+                    everything,
+                    *self._cutoffs(now),
+                    everything,
+                    STATUS_RESPONDING,
+                ),
+            ).fetchall()
+            expired = []
+            for row in rows:
+                status = (
+                    STATUS_TIMEOUT
+                    if row["status"] == STATUS_PENDING
+                    else STATUS_RESPONSE_UNCONFIRMED
+                )
+                cursor.execute(
+                    """UPDATE approvals SET status = ?, decided_at = ?
+                       WHERE approval_id = ? AND status = ?""",
+                    (status, decided_at, row["approval_id"], row["status"]),
+                )
+                if cursor.rowcount == 1:
+                    expired.append(
+                        cursor.execute(
+                            "SELECT * FROM approvals WHERE approval_id = ?", (row["approval_id"],)
+                        ).fetchone()
+                    )
+            return expired
 
     def audit(self, approval_id: str, text: str) -> None:
         """Human-readable audit line into the event stream."""

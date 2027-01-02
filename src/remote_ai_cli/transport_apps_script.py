@@ -2,13 +2,14 @@
 
 Commands, output, sessions and
 heartbeat go through the Apps Script Web App (doPost), never through the
-Google Sheets API. Approval decisions are typed commands (/ok, /no).
+Google Sheets API. The Sheet sends approval decisions with an explicit request ID.
 
 Command mapping (machine B rows -> agent actions):
   typed text not starting with "/"        -> SEND_PROMPT {prompt}
   "/new <project> <provider> [title]"     -> CREATE_SESSION
-  "/stop" "/end" "/resume" "/status" "/mode" "/ok" "/no" "/open" "/help"
+  "/stop" "/end" "/resume" "/status" "/mode" "/open" "/help"
   "/projects"                             -> CONTROL <name> (dispatcher S3-4/5)
+  "/approval-confirm approve|deny <id>"  -> CONTROL /ok or /no for that ID
 """
 
 from __future__ import annotations
@@ -40,6 +41,10 @@ CONTROL_NAMES = frozenset(
         "/mode",
         "/ok",
         "/no",
+        "/clear",
+        "/compact",
+        "/context",
+        "/model",
     }
 )
 
@@ -88,11 +93,13 @@ class AppsScriptTransport:
     ) -> None:
         self.client = client
         self.host_id = host_id
+        self.pending_approval_ids: tuple[str, ...] | None = None
         self._max_output_rows = max_output_rows_per_sync
         # Pending mirrors accumulated between syncs (best-effort).
         self._pending_command_updates: list[dict[str, Any]] = []
         self._pending_sessions: dict[str, dict[str, Any]] = {}
         self._pending_approvals: list[dict[str, Any]] = []
+        self._pending_projects: list[dict[str, str]] | None = None
         # Turn results are mirrored from provider reader threads.
         self._lock = threading.Lock()
 
@@ -100,6 +107,13 @@ class AppsScriptTransport:
 
     def fetch_commands(self) -> list[RemoteCommand]:
         result = self.client.sync()
+        pending_ids = result.get("pending_approval_ids")
+        if isinstance(pending_ids, list):
+            self.pending_approval_ids = tuple(
+                approval_id for approval_id in pending_ids if isinstance(approval_id, str)
+            )
+        else:
+            self.pending_approval_ids = None
         commands: list[RemoteCommand] = []
         for row in result.get("commands", []):
             command_id = str(row.get("command_id") or row.get("row_id") or "")
@@ -127,7 +141,23 @@ class AppsScriptTransport:
         content = str(row.get("content") or "")
         if row.get("prompt"):
             return "SEND_PROMPT", {"prompt": content}
-        return classify_typed(content)
+        parts = content.split(maxsplit=3)
+        if len(parts) >= 3 and parts[0] == "/approval-confirm":
+            _, decision, approval_id, *reason = parts
+            if approval_id == row.get("approval_id"):
+                if decision == "approve" and not reason:
+                    return "CONTROL", {"name": "/ok", "approval_id": approval_id}
+                if decision == "deny":
+                    return "CONTROL", {
+                        "name": "/no",
+                        "approval_id": approval_id,
+                        "reason": reason[0] if reason else "",
+                    }
+        action, payload = classify_typed(content)
+        if action == "CONTROL" and payload["name"] in ("/ok", "/no"):
+            # Older Sheets selected the ID while processing the edit, not at input time.
+            return "UNKNOWN_COMMAND", {"text": content}
+        return action, payload
 
     def mark_claimed(self, ref: Any) -> None:
         if ref is None:
@@ -178,6 +208,10 @@ class AppsScriptTransport:
     def mirror_session(self, session_id: str, row: dict[str, Any]) -> None:
         with self._lock:
             self._pending_sessions[session_id] = dict(row)
+
+    def mirror_projects(self, projects: list[dict[str, str]]) -> None:
+        with self._lock:
+            self._pending_projects = list(projects)
 
     def mirror_approval_new(self, row: dict[str, Any]) -> None:
         approval_id = str(row.get("approval_id") or "")
@@ -230,16 +264,19 @@ class AppsScriptTransport:
             command_updates = self._pending_command_updates
             sessions = self._pending_sessions
             approvals = self._pending_approvals
+            projects = self._pending_projects
+            self._pending_projects = None
             self._pending_command_updates = []
             self._pending_sessions = {}
             self._pending_approvals = []
-        if not (command_updates or sessions or approvals):
+        if not (command_updates or sessions or approvals) and projects is None:
             return
         try:
             self.client.sync(
                 command_updates=command_updates,
                 sessions=list(sessions.values()),
                 approvals=approvals,
+                projects=projects,
             )
         except Exception as exc:
             # Put everything back, older entries first, for the next flush.
@@ -247,4 +284,6 @@ class AppsScriptTransport:
                 self._pending_command_updates = command_updates + self._pending_command_updates
                 self._pending_sessions = {**sessions, **self._pending_sessions}
                 self._pending_approvals = approvals + self._pending_approvals
+                if self._pending_projects is None:
+                    self._pending_projects = projects
             logger.warning("Mirror flush failed (%s); will retry", exc)

@@ -33,6 +33,7 @@ class FakeTransport:
 
     def __init__(self, commands: list[RemoteCommand] | None = None) -> None:
         self.commands = commands if commands is not None else []
+        self.pending_approval_ids: tuple[str, ...] | None = None
         self.offline = False
         self.output: list[list[list[Any]]] = []
         self.finished: list[tuple[Any, str, str]] = []
@@ -66,6 +67,9 @@ class FakeTransport:
         pass
 
     def mirror_approval_decided(self, approval_id: str, status: str, decided_by: str) -> None:
+        pass
+
+    def mirror_projects(self, projects: list[dict[str, str]]) -> None:
         pass
 
     def flush_pending(self) -> None:

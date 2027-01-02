@@ -154,10 +154,11 @@ class SessionRepository:
             ),
         )
 
-    def set_status(self, session_id: str, status: str) -> None:
+    def set_status(self, session_id: str, status: str, *, if_current: str | None = None) -> None:
         self.db.execute(
-            "UPDATE sessions SET status = ?, updated_at = ? WHERE session_id = ?",
-            (status, _now(), session_id),
+            """UPDATE sessions SET status = ?, updated_at = ?
+               WHERE session_id = ? AND (? IS NULL OR status = ?)""",
+            (status, _now(), session_id, if_current, if_current),
         )
 
     def get(self, session_id: str) -> sqlite3.Row | None:

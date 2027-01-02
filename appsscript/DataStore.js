@@ -118,6 +118,16 @@ function withStore(spreadsheet, fn) {
   }
 }
 
+// --- Project filter (the "Dự án" picker; empty = all) --------------------------
+
+function getSelectedProject_() {
+  return PropertiesService.getScriptProperties().getProperty('selected_project') || '';
+}
+
+function setSelectedProject_(projectId) {
+  PropertiesService.getScriptProperties().setProperty('selected_project', String(projectId || ''));
+}
+
 // --- Open session (which session the single input box targets) ----------------
 
 function getOpenSession_() {

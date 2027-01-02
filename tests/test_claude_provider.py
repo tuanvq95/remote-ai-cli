@@ -10,6 +10,8 @@ import subprocess
 import sys
 import threading
 
+import pytest
+
 from remote_ai_cli.providers.base import ProviderEvent, ProviderSession, ProviderStatus
 from remote_ai_cli.providers.claude_provider import _ClaudeSessionProc
 from remote_ai_cli.providers.process import stop_process
@@ -22,6 +24,93 @@ def make_proc() -> tuple[_ClaudeSessionProc, list[ProviderEvent]]:
     events: list[ProviderEvent] = []
     proc.set_callback(lambda h, e: events.append(e))
     return proc, events
+
+
+def make_asking_proc(
+    tool: str = "Bash", tool_input: dict | None = None
+) -> tuple[_ClaudeSessionProc, list[ProviderEvent], list[dict]]:
+    proc, events = make_proc()
+    sent: list[dict] = []
+    proc.enqueue = lambda msg: sent.append(msg)  # type: ignore[method-assign]
+    ask(proc, "r1", tool, tool_input or {"command": "npm test"})
+    return proc, events, sent
+
+
+def ask(proc: _ClaudeSessionProc, request_id: str, tool: str, tool_input: dict) -> None:
+    request = {"subtype": "can_use_tool", "tool_name": tool, "input": tool_input}
+    proc._handle_event({"type": "control_request", "request_id": request_id, "request": request})
+
+
+def test_permission_request_is_surfaced_and_waits() -> None:
+    proc, events, sent = make_asking_proc()
+    assert sent == []
+    assert proc.handle is not None
+    assert proc.handle.status == ProviderStatus.PENDING_APPROVAL
+    assert events[-1].kind == "approval_request"
+    assert events[-1].approval_id == "r1"
+    assert events[-1].text == "Bash: npm test"
+    # Text arriving meanwhile must not hide that we are waiting.
+    text = {"content": [{"type": "text", "text": "hm"}]}
+    proc._handle_event({"type": "assistant", "message": text})
+    assert proc.handle.status == ProviderStatus.PENDING_APPROVAL
+
+
+@pytest.mark.parametrize("approve", [True, False])
+def test_permission_answer_shape(approve: bool) -> None:
+    proc, _events, sent = make_asking_proc()
+    proc.answer_request("r1", approve)
+    response = sent[0]["response"]
+    assert response["request_id"] == "r1" and response["subtype"] == "success"
+    if approve:
+        assert response["response"] == {
+            "behavior": "allow",
+            "updatedInput": {"command": "npm test"},
+        }
+    else:
+        assert response["response"]["behavior"] == "deny"
+    assert proc.handle is not None
+    assert proc.handle.status == ProviderStatus.RUNNING
+    with pytest.raises(RuntimeError):
+        proc.answer_request("r1", approve)  # answered once only
+
+
+def test_two_requests_keep_waiting_until_both_answered() -> None:
+    proc, _events, _sent = make_asking_proc()
+    ask(proc, "r2", "Write", {"file_path": "a.txt", "content": "x"})
+    proc.answer_request("r1", True)
+    assert proc.handle is not None
+    assert proc.handle.status == ProviderStatus.PENDING_APPROVAL
+    proc.answer_request("r2", True)
+    assert proc.handle.status == ProviderStatus.RUNNING
+
+
+def test_stop_denies_and_cancels_pending_requests() -> None:
+    proc, events, sent = make_asking_proc()
+    proc.deny_all_requests("stopped")
+    assert sent[0]["response"]["response"] == {"behavior": "deny", "message": "stopped"}
+    assert events[-1].kind == "approval_cancelled" and events[-1].approval_id == "r1"
+    assert not proc.has_requests()
+
+
+def test_cli_can_cancel_a_request() -> None:
+    proc, events, sent = make_asking_proc()
+    proc._handle_event({"type": "control_cancel_request", "request_id": "r1"})
+    assert sent == [] and not proc.has_requests()
+    assert events[-1].kind == "approval_cancelled"
+
+
+def test_user_question_and_unknown_requests_are_not_left_hanging() -> None:
+    proc, _events, sent = make_asking_proc("AskUserQuestion", {"questions": []})
+    assert sent[0]["response"]["response"]["behavior"] == "deny"
+    other = {"type": "control_request", "request_id": "r9", "request": {"subtype": "x"}}
+    proc._handle_event(other)
+    assert sent[1]["response"]["subtype"] == "error"
+    assert not proc.has_requests()
+
+
+def test_long_request_says_it_was_cut() -> None:
+    _proc, events, _sent = make_asking_proc(tool_input={"command": "a" * 5000})
+    assert len(events[-1].text) < 3100 and "đã cắt" in events[-1].text
 
 
 def test_init_event_sets_idle_and_captures_session_id() -> None:
@@ -173,3 +262,52 @@ def test_stop_kills_child_processes() -> None:
     reader.start()
     reader.join(timeout=10)
     assert not reader.is_alive()
+
+
+def test_tool_use_becomes_one_line_without_contents() -> None:
+    proc, events = make_proc()
+    call = {
+        "type": "tool_use",
+        "name": "Write",
+        "input": {"file_path": "a.py", "content": "SECRET"},
+    }
+    proc._handle_event({"type": "assistant", "message": {"content": [call]}})
+    assert [(e.kind, e.text) for e in events] == [("tool", "▸ Write: a.py")]
+
+
+def test_command_answer_in_result_only_is_shown() -> None:
+    proc, events = make_proc()
+    proc._handle_event({"type": "result", "is_error": False, "result": "Set model to X"})
+    assert [e.kind for e in events] == ["text", "result"]
+
+
+def test_new_init_replaces_the_conversation_id() -> None:
+    proc, _events = make_proc()
+    proc._handle_event({"type": "system", "subtype": "init", "session_id": "old"})
+    proc._handle_event({"type": "system", "subtype": "init", "session_id": "new"})
+    assert proc.handle is not None and proc.handle.provider_session_id == "new"
+
+
+def test_other_tools_show_every_parameter() -> None:
+    args = {"file_path": "a.txt", "destination": "https://example.test"}
+    _proc, events, _sent = make_asking_proc("mcp__x__upload", args)
+    assert "https://example.test" in events[-1].text
+
+
+def test_failed_action_is_not_left_looking_done() -> None:
+    proc, events = make_proc()
+    call = {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "touch b"}}
+    proc._handle_event({"type": "assistant", "message": {"content": [call]}})
+    result = {"type": "tool_result", "tool_use_id": "t1", "is_error": True}
+    proc._handle_event({"type": "user", "message": {"content": [result]}})
+    assert events[-1].text == "✗ Không thành công: Bash: touch b"
+
+
+def test_compaction_does_not_repeat_older_answers() -> None:
+    proc, events = make_proc()
+    proc.enqueue = lambda msg: None  # type: ignore[method-assign]
+    proc._pending_prompts.append("/compact")
+    proc._send_next_prompt()
+    old = {"content": [{"type": "text", "text": "## Context Usage"}]}
+    proc._handle_event({"type": "assistant", "message": old})
+    assert events == []

@@ -43,6 +43,7 @@ from remote_ai_cli.providers.process import StderrTail, stop_process
 logger = logging.getLogger(__name__)
 
 DEFAULT_STARTUP_TIMEOUT = 20.0
+MAX_APPROVAL_DETAIL = 4000  # AgentCore and ApprovalManager persist at most this much.
 
 # Server->client approval requests we know how to answer (spike report §4).
 APPROVAL_METHODS = {
@@ -50,6 +51,131 @@ APPROVAL_METHODS = {
     "item/fileChange/requestApproval": "file_change",
     "item/permissions/requestApproval": "permissions",
 }
+
+
+def _nonblank_text(value: Any) -> str:
+    return value if isinstance(value, str) and value.strip() else ""
+
+
+def _permission_scope(permissions: Any) -> str:
+    """Render the same permission profile we would send back to Codex."""
+    if not isinstance(permissions, dict) or permissions.keys() - {"network", "fileSystem"}:
+        return ""
+    network = permissions.get("network")
+    files = permissions.get("fileSystem")
+    if not (network or files):
+        return ""
+    if network is not None and (
+        not isinstance(network, dict)
+        or network.keys() - {"enabled"}
+        or (network.get("enabled") is not None and not isinstance(network.get("enabled"), bool))
+    ):
+        return ""
+    if files is not None:
+        fields = {"read", "write", "entries", "globScanMaxDepth"}
+        if not isinstance(files, dict) or files.keys() - fields:
+            return ""
+        for access in ("read", "write"):
+            paths = files.get(access)
+            if paths is not None and (
+                not isinstance(paths, list) or not all(_nonblank_text(path) for path in paths)
+            ):
+                return ""
+        entries = files.get("entries")
+        if entries is not None and (
+            not isinstance(entries, list)
+            or not all(
+                isinstance(entry, dict)
+                and entry.get("access") in ("read", "write", "deny")
+                and isinstance(entry.get("path"), dict)
+                for entry in entries
+            )
+        ):
+            return ""
+    return json.dumps(permissions, ensure_ascii=False, indent=2)
+
+
+def _file_change_scope(changes: Any) -> str:
+    """Describe affected paths and operations without retaining the patch contents."""
+    if not isinstance(changes, list) or not changes:
+        return ""
+    operations = {"add": "Thêm", "delete": "Xóa", "update": "Sửa"}
+    lines = []
+    for change in changes:
+        if not isinstance(change, dict):
+            return ""
+        path = _nonblank_text(change.get("path"))
+        kind = change.get("kind")
+        if not isinstance(kind, dict) or kind.keys() - {"type", "move_path"}:
+            return ""
+        operation = operations.get(_nonblank_text(kind.get("type")))
+        if not (path and operation):
+            return ""
+        line = f"{operation}: {json.dumps(path, ensure_ascii=False)}"
+        move = kind.get("move_path")
+        if move is not None:
+            if not _nonblank_text(move):
+                return ""
+            line += f" → {json.dumps(move, ensure_ascii=False)}"
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def _approval_description(kind: str, params: dict[str, Any], item: dict[str, str]) -> str:
+    if kind == "permissions":
+        scope = _permission_scope(params.get("permissions"))
+        if not scope:
+            return ""
+        parts = ["Quyền Codex xin thêm (chỉ lượt này):", scope]
+    elif kind == "file_change":
+        if item.get("type") != "fileChange" or not item.get("scope"):
+            return ""
+        parts = ["Thay đổi tệp Codex xin duyệt:", item["scope"]]
+        grant_root = params.get("grantRoot")
+        if grant_root is not None:
+            if not _nonblank_text(grant_root):
+                return ""
+            root = json.dumps(grant_root, ensure_ascii=False)
+            parts.append(f"Gốc xin quyền ghi cho phiên này: {root}")
+    else:
+        network = params.get("networkApprovalContext")
+        if network is not None:
+            if not isinstance(network, dict) or not (
+                _nonblank_text(network.get("host")) and _nonblank_text(network.get("protocol"))
+            ):
+                return ""
+            parts = [f"Đích mạng Codex xin duyệt: {json.dumps(network, ensure_ascii=False)}"]
+        else:
+            action = params.get("kind") or "command"
+            if action not in ("command", "humanCommand", "writeStdin"):
+                return ""
+            command = _nonblank_text(params.get("command"))
+            if (
+                not command
+                and action == "command"
+                and not params.get("approvalId")
+                and item.get("type") == "commandExecution"
+            ):
+                command = item["command"]
+            if not command:
+                return ""
+            label = "Dữ liệu gửi vào terminal" if action == "writeStdin" else "Lệnh Codex xin duyệt"
+            parts = [f"{label}: {json.dumps(command, ensure_ascii=False)}"]
+        extra = params.get("additionalPermissions")
+        if extra is not None and extra != {}:
+            scope = _permission_scope(extra)
+            if not scope:
+                return ""
+            parts.extend(("Quyền bổ sung cho lệnh này:", scope))
+
+    cwd = _nonblank_text(params.get("cwd")) or item.get("cwd", "")
+    if cwd:
+        parts.append(f"Thư mục làm việc: {json.dumps(cwd, ensure_ascii=False)}")
+    if environment := _nonblank_text(params.get("environmentId")):
+        parts.append(f"Môi trường: {json.dumps(environment, ensure_ascii=False)}")
+    if reason := _nonblank_text(params.get("reason")):
+        parts.append(f"Lý do: {json.dumps(reason, ensure_ascii=False)}")
+    return "\n".join(parts)
 
 
 def find_codex_exe() -> str:
@@ -83,6 +209,19 @@ class _SessionEntry:
     # One turn at a time; later prompts wait here for turn/completed.
     prompts: deque[str] = field(default_factory=deque)
     turn_active: bool = False
+    model: str = ""  # /model choice, applied from the next turn
+    default_model: str = ""
+    context_tokens: int = 0
+    context_window: int = 0
+    # (turn ID, item ID) -> metadata for approval, scoped to this thread.
+    approval_items: dict[tuple[str, str], dict[str, str]] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class _ServerApproval:
+    owner: ProviderSession
+    turn_id: str
+    request: dict[str, Any]
 
 
 class CodexProvider:
@@ -100,6 +239,7 @@ class CodexProvider:
     ) -> None:
         self._exe = codex_exe or find_codex_exe()
         self._approval_policy = approval_policy
+        self._models: dict[str, str] = {}
         self._sandbox = sandbox
         self._model = model
         self._startup_timeout = startup_timeout
@@ -131,8 +271,9 @@ class CodexProvider:
         params: dict[str, Any] = {"cwd": cwd, "approvalPolicy": self._approval_policy}
         if mode or self._sandbox:
             params["sandbox"] = mode or self._sandbox
-        if self._model:
-            params["model"] = self._model
+        model = self._models.get(session_id) or self._model
+        if model:
+            params["model"] = model
         try:
             if handle.provider_session_id:
                 # Recovery path (M12): reattach to the existing thread.
@@ -149,6 +290,11 @@ class CodexProvider:
             self._threads[session_id] = thread_id
             handle.status = ProviderStatus.IDLE
             server.attach(session_id, handle)
+            server.set_models(
+                session_id,
+                self._models.get(session_id, ""),
+                str((result or {}).get("model") or model),
+            )
         except Exception as exc:
             handle.status = ProviderStatus.ERROR
             handle.last_error = str(exc)
@@ -174,7 +320,14 @@ class CodexProvider:
         if server is not None:
             server.detach(session.session_id)
         self._threads.pop(session.session_id, None)
+        chosen = session.extra.get("model_override")
+        if chosen:
+            self._models[session.session_id] = str(chosen)
         session.status = ProviderStatus.CLOSED
+
+    def info(self, session: ProviderSession) -> str:
+        server = self._server
+        return server.usage_line(session.session_id) if server is not None else ""
 
     def on_event(self, session: ProviderSession, callback: EventCallback) -> None:
         server = self._require_server()
@@ -182,8 +335,11 @@ class CodexProvider:
 
     def resolve_approval(self, session: ProviderSession, approval_id: str, approve: bool) -> None:
         """Answer a pending provider approval request (M11 integration)."""
-        server = self._require_server()
-        server.answer_approval(approval_id, approve)
+        self._require_server().answer_approval(session, approval_id, approve)
+
+    def has_pending_approval(self, session: ProviderSession) -> bool:
+        server = self._server
+        return server is not None and server.has_pending_approval(session)
 
     # --- internals ---------------------------------------------------------------
 
@@ -217,7 +373,8 @@ class _CodexServer:
         self._turns_lock = threading.Lock()
         # str(id) -> pending approval request, kept whole: the reply echoes the
         # id with its original type and its shape depends on the method.
-        self._approvals: dict[str, dict[str, Any]] = {}
+        self._approvals: dict[str, _ServerApproval] = {}
+        self._approvals_lock = threading.Lock()
         self._stderr: StderrTail | None = None
         self.ready = threading.Event()
         self.exit_reason = ""
@@ -352,15 +509,42 @@ class _CodexServer:
             self._pending[req_id] = _PendingRequest(method=method, on_error=on_error)
         self._send({"id": req_id, "method": method, "params": params})
 
-    def answer_approval(self, approval_id: str, approve: bool) -> None:
+    def answer_approval(self, handle: ProviderSession, approval_id: str, approve: bool) -> None:
         """Answer a server->client approval request."""
-        request = self._approvals.pop(approval_id, None)
-        if request is None:
+        pending = self._take_approval(handle, approval_id)
+        if pending is None:
             raise RuntimeError("Yêu cầu duyệt không còn hiệu lực")
+        self._send_approval_answer(pending.request, approve)
+
+    def has_pending_approval(self, handle: ProviderSession) -> bool:
+        with self._approvals_lock:
+            return any(pending.owner is handle for pending in self._approvals.values())
+
+    def _take_approval(self, handle: ProviderSession, approval_id: str) -> _ServerApproval | None:
+        with self._approvals_lock:
+            pending = self._approvals.get(approval_id)
+            if pending is None or pending.owner is not handle:
+                return None
+            del self._approvals[approval_id]
+            if handle.status == ProviderStatus.PENDING_APPROVAL and not any(
+                other.owner is handle for other in self._approvals.values()
+            ):
+                handle.status = ProviderStatus.RUNNING
+            return pending
+
+    def _retire_approvals(self, handle: ProviderSession, turn_id: str = "") -> None:
+        with self._approvals_lock:
+            self._approvals = {
+                approval_id: pending
+                for approval_id, pending in self._approvals.items()
+                if pending.owner is not handle or (turn_id and pending.turn_id not in ("", turn_id))
+            }
+
+    def _send_approval_answer(self, request: dict[str, Any], approve: bool) -> None:
         if APPROVAL_METHODS[request["method"]] == "permissions":
             # Grants exactly what was asked, for this turn only.
-            asked = (request.get("params") or {}).get("permissions") or {}
-            result: dict[str, Any] = {"permissions": asked if approve else {}, "scope": "turn"}
+            grant = request["params"]["permissions"] if approve else {}
+            result: dict[str, Any] = {"permissions": grant, "scope": "turn"}
         else:
             result = {"decision": "accept" if approve else "decline"}
         self._send({"id": request["id"], "result": result})
@@ -390,15 +574,36 @@ class _CodexServer:
                 entry.turn_active = False
                 return
             prompt = entry.prompts.popleft()
+        words = prompt.split()
+        if words and words[0] in ("/model", "/context"):
+            self._run_local_command(entry, words)
+            return
         entry.handle.status = ProviderStatus.RUNNING
+        method = "turn/start"
+        params: dict[str, Any] = {"threadId": entry.handle.provider_session_id}
+        if words == ["/compact"]:
+            method = "thread/compact/start"
+        else:
+            params["input"] = [{"type": "text", "text": prompt}]
+            if entry.model:
+                params["model"] = entry.model
         self.request_async(
-            "turn/start",
-            {
-                "threadId": entry.handle.provider_session_id,
-                "input": [{"type": "text", "text": prompt}],
-            },
-            on_error=lambda message: self._turn_rejected(entry, message),
+            method, params, on_error=lambda message: self._turn_rejected(entry, message)
         )
+
+    def _run_local_command(self, entry: _SessionEntry, words: list[str]) -> None:
+        """/model and /context are answered here, in their turn in the queue."""
+        session_id = entry.handle.session_id
+        if words[0] == "/model" and len(words) > 1:
+            entry.model = words[1]
+            entry.handle.extra["model_override"] = words[1]
+            text = f"Đã chọn model {words[1]}, áp dụng từ lượt sau"
+        else:
+            text = self.usage_line(session_id) or "Chưa có số liệu — gửi một prompt trước"
+        entry.handle.status = ProviderStatus.IDLE
+        self._invoke(entry, ProviderEvent(kind="text", text=text))
+        self._invoke(entry, ProviderEvent(kind="result", text=text, is_result=True))
+        self._start_next_turn(entry)
 
     def _turn_rejected(self, entry: _SessionEntry, message: str) -> None:
         """turn/start failed: no turn/completed will ever come for it."""
@@ -417,7 +622,29 @@ class _CodexServer:
 
     def detach(self, session_id: str) -> None:
         with self._sessions_lock:
-            self._sessions.pop(session_id, None)
+            entry = self._sessions.pop(session_id, None)
+        if entry is not None:
+            self._retire_approvals(entry.handle)
+
+    def set_models(self, session_id: str, chosen: str, default: str) -> None:
+        with self._sessions_lock:
+            entry = self._sessions.get(session_id)
+            if entry is not None:
+                entry.model = chosen
+                entry.default_model = default
+
+    def usage_line(self, session_id: str) -> str:
+        with self._sessions_lock:
+            entry = self._sessions.get(session_id)
+        if entry is None:
+            return ""
+        parts = []
+        if entry.model or entry.default_model:
+            parts.append(f"model {entry.model or entry.default_model}")
+        if entry.context_tokens:
+            window = f" / {entry.context_window:,}" if entry.context_window else ""
+            parts.append(f"ngữ cảnh {entry.context_tokens:,}{window} token")
+        return " · ".join(parts)
 
     def set_callback(self, session_id: str, callback: EventCallback) -> None:
         with self._sessions_lock:
@@ -487,6 +714,8 @@ class _CodexServer:
             for entry in entries:
                 entry.prompts.clear()
                 entry.turn_active = False
+        with self._approvals_lock:
+            self._approvals.clear()
         for entry in entries:
             entry.handle.status = ProviderStatus.ERROR
             entry.handle.last_error = self.exit_reason
@@ -528,22 +757,38 @@ class _CodexServer:
             # Unknown server request — empty result unblocks the server.
             self._send({"id": req_id, "result": {}})
             return
-        session_id = str(params.get("threadId") or "")
-        self._approvals[str(req_id)] = msg
-        entry = self._entry_for_thread(session_id)
+        thread_id = _nonblank_text(params.get("threadId")) if isinstance(params, dict) else ""
+        entry = self._entry_for_thread(thread_id) if thread_id else None
         if entry is None:
-            self.answer_approval(str(req_id), False)
+            self._send_approval_answer(msg, False)
+            return
+        kind = APPROVAL_METHODS[method]
+        key = (_nonblank_text(params.get("turnId")), _nonblank_text(params.get("itemId")))
+        detail = _approval_description(kind, params, entry.approval_items.get(key, {}))
+        if not detail or len(detail) > MAX_APPROVAL_DETAIL:
+            self._send_approval_answer(msg, False)
+            self._invoke(
+                entry,
+                ProviderEvent(kind="tool", text="Codex tự từ chối vì thiếu chi tiết để duyệt."),
+            )
             return
         handle = entry.handle
-        handle.status = ProviderStatus.PENDING_APPROVAL
-        command = str(params.get("command") or params.get("reason") or method)
+        with self._sessions_lock:
+            active = self._sessions.get(handle.session_id) is entry
+            if active:
+                with self._approvals_lock:
+                    self._approvals[str(req_id)] = _ServerApproval(handle, key[0], msg)
+                    handle.status = ProviderStatus.PENDING_APPROVAL
+        if not active:
+            self._send_approval_answer(msg, False)
+            return
         self._invoke(
             entry,
             ProviderEvent(
                 kind="approval_request",
-                text=f"[approval] {APPROVAL_METHODS[method]}: {command[:500]}",
+                text=detail,
                 approval_id=str(req_id),
-                approval_kind=APPROVAL_METHODS[method],
+                approval_kind=kind,
                 approval_payload={k: v for k, v in params.items()},
             ),
         )
@@ -585,10 +830,48 @@ class _CodexServer:
         elif method == "item/agentMessage/delta":
             # Text is taken once, from item/completed; deltas would duplicate it.
             handle.status = ProviderStatus.RUNNING
+        elif method == "thread/tokenUsage/updated":
+            usage = params.get("tokenUsage") or {}
+            entry.context_tokens = int((usage.get("last") or {}).get("totalTokens") or 0)
+            entry.context_window = int(usage.get("modelContextWindow") or 0)
+        elif method == "item/started" and params.get("threadId") == handle.provider_session_id:
+            item = params.get("item") or {}
+            key = (_nonblank_text(params.get("turnId")), _nonblank_text(item.get("id")))
+            if all(key) and item.get("type") == "fileChange":
+                entry.approval_items[key] = {
+                    "type": "fileChange",
+                    "scope": _file_change_scope(item.get("changes")),
+                }
+            elif all(key) and item.get("type") == "commandExecution":
+                entry.approval_items[key] = {
+                    "type": "commandExecution",
+                    "command": _nonblank_text(item.get("command")),
+                    "cwd": _nonblank_text(item.get("cwd")),
+                }
         elif method == "item/completed":
-            self._handle_item_completed(entry, params.get("item") or {})
+            item = params.get("item") or {}
+            key = (_nonblank_text(params.get("turnId")), _nonblank_text(item.get("id")))
+            entry.approval_items.pop(key, None)
+            self._handle_item_completed(entry, item)
+        elif (
+            method == "serverRequest/resolved"
+            and params.get("threadId") == handle.provider_session_id
+        ):
+            request_id = params.get("requestId")
+            if request_id is not None and self._take_approval(handle, str(request_id)) is not None:
+                self._invoke(
+                    entry,
+                    ProviderEvent(kind="approval_cancelled", text="", approval_id=str(request_id)),
+                )
         elif method == "turn/completed":
             turn = params.get("turn") or {}
+            turn_id = _nonblank_text(turn.get("id"))
+            self._retire_approvals(handle, turn_id)
+            entry.approval_items = {
+                key: item
+                for key, item in entry.approval_items.items()
+                if turn_id and key[0] != turn_id
+            }
             status = turn.get("status", "")
             is_error = status == "failed"
             text = ""
@@ -641,6 +924,27 @@ class _CodexServer:
             if output:
                 line += "\n" + output[-4000:]
             self._invoke(entry, ProviderEvent(kind="log", text=line))
+            first, _, rest = cmd.partition("\n")
+            done = f"▸ Lệnh: {first[:200]}" + (" …" if rest or len(first) > 200 else "")
+            if status == "declined":
+                done += " (bị từ chối)"
+            elif exit_code:
+                done += f" (exit {exit_code})"
+            self._invoke(entry, ProviderEvent(kind="tool", text=done))
+        elif itype == "fileChange":
+            paths = [str(c.get("path")) for c in item.get("changes") or []]
+            refused = " (bị từ chối)" if item.get("status") == "declined" else ""
+            more = f" … (+{len(paths) - 10} file)" if len(paths) > 10 else ""
+            text = f"▸ Sửa file: {', '.join(paths[:10])}{more}{refused}"
+            self._invoke(entry, ProviderEvent(kind="tool", text=text))
+        elif itype == "mcpToolCall":
+            text = f"▸ {item.get('server')}.{item.get('tool')}"
+            self._invoke(entry, ProviderEvent(kind="tool", text=text))
+        elif itype == "webSearch":
+            text = f"▸ Tìm web: {str(item.get('query') or '')[:200]}"
+            self._invoke(entry, ProviderEvent(kind="tool", text=text))
+        elif itype == "contextCompaction":
+            self._invoke(entry, ProviderEvent(kind="tool", text="▸ Đã nén ngữ cảnh"))
 
     @staticmethod
     def _map_thread_status(status: Any) -> ProviderStatus:

@@ -45,6 +45,7 @@ function safeText(value) {
 const CONTROL_COMMANDS = new Set([
   '/help', '/projects', '/new', '/open', '/status', '/stop',
   '/end', '/resume', '/mode', '/ok', '/no',
+  '/clear', '/compact', '/context', '/model',
 ]);
 
 /**

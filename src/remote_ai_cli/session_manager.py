@@ -87,6 +87,9 @@ class SessionManager:
         self._turns_lock = threading.Lock()
         # Called as (session_id, command_id, error) when a prompt's turn ends.
         self.on_turn_end: Callable[[str, str, str], None] | None = None
+        # Called as (session_id, provider_approval_id) when a provider request
+        # can no longer be answered; an empty id means all of the session's.
+        self.on_approvals_void: Callable[[str, str], None] | None = None
 
     # --- turn tracking ---------------------------------------------------------
 
@@ -106,6 +109,10 @@ class SessionManager:
             ref = queue.popleft() if queue else ""
         if ref and self.on_turn_end is not None:
             self.on_turn_end(session_id, ref, error)
+
+    def _void_approvals(self, session_id: str, provider_approval_id: str = "") -> None:
+        if self.on_approvals_void is not None:
+            self.on_approvals_void(session_id, provider_approval_id)
 
     def _fail_turns(self, session_id: str, reason: str) -> None:
         while self.current_ref(session_id):
@@ -178,7 +185,7 @@ class SessionManager:
         handle = self._live_handle(session_id)
         if not prompt or not prompt.strip():
             raise SessionError("Empty prompt")
-        self._sync_status(session_id, ProviderStatus.RUNNING)
+        self._sync_status(session_id, self._busy_status(handle))
         with self._turns_lock:
             self._turns.setdefault(session_id, deque()).append(ref)
         try:
@@ -197,22 +204,56 @@ class SessionManager:
         self._log(session_id, "system", "[agent] interrupt requested")
 
     def approve(self, session_id: str, approval_id: str, decision: str) -> None:
-        """Answer a pending provider approval (M11 approval workflow)."""
-        handle = self._live_handle(session_id)
+        """Send the decision to the live process that asked for it."""
+        handle = self._handles.get(session_id)
+        if handle is None or handle.status in (ProviderStatus.ERROR, ProviderStatus.CLOSED):
+            raise SessionError(f"No live provider for approval {approval_id}")
         approve = decision.strip().lower() in ("approve", "approved", "accept", "yes", "true")
         resolver = getattr(self.providers[handle.provider], "resolve_approval", None)
         if resolver is None:
             raise SessionError(f"Provider {handle.provider!r} does not support approvals")
         resolver(handle, approval_id, approve)
-        self._sync_status(session_id, ProviderStatus.RUNNING)
-        self._log(
-            session_id,
-            "system",
-            f"[agent] approval {approval_id} -> {'APPROVED' if approve else 'DENIED'}",
+        # The write succeeded. Bookkeeping here must not change that outcome.
+        try:
+            pending = getattr(self.providers[handle.provider], "has_pending_approval", None)
+            if pending is None or not pending(handle):
+                self.sessions.set_status(session_id, ST_RUNNING, if_current=ST_PENDING_APPROVAL)
+        except Exception:
+            logger.exception("Could not update session status after answering %s", approval_id)
+
+    def _busy_status(self, handle: ProviderSession) -> ProviderStatus:
+        """A prompt queued behind an approval does not end the waiting."""
+        pending = getattr(self.providers[handle.provider], "has_pending_approval", None)
+        waiting = pending(handle) if pending else handle.status == ProviderStatus.PENDING_APPROVAL
+        return ProviderStatus.PENDING_APPROVAL if waiting else ProviderStatus.RUNNING
+
+    def clear(self, session_id: str) -> None:
+        """/clear: same session and history on the sheet, empty AI context."""
+        row = self.sessions.get(session_id)
+        if row is None:
+            raise SessionError(f"Unknown session {session_id}")
+        if row["status"] in (ST_RUNNING, ST_PENDING_APPROVAL):
+            raise SessionError("Session đang chạy — /stop hoặc chờ xong rồi /clear")
+        self._drop_handle(session_id)
+        self.db.execute(
+            "UPDATE sessions SET provider_session_id = '' WHERE session_id = ?", (session_id,)
         )
+        updated = self.sessions.get(session_id)
+        assert updated is not None
+        self._resume(updated)
+
+    def usage(self, session_id: str) -> str:
+        """Model / context line for /status; empty without a live process."""
+        handle = self._handles.get(session_id)
+        if handle is None:
+            return ""
+        info = getattr(self.providers[handle.provider], "info", None)
+        text = info(handle) if info else ""
+        return f" · {text}" if text else ""
 
     def terminate(self, session_id: str) -> None:
         handle = self._handles.pop(session_id, None)
+        self._void_approvals(session_id)
         if handle is None:
             row = self.sessions.get(session_id)
             if row is None:
@@ -276,6 +317,7 @@ class SessionManager:
     def _drop_handle(self, session_id: str) -> None:
         handle = self._handles.pop(session_id, None)
         if handle is not None:
+            self._void_approvals(session_id)
             self.providers[handle.provider].close(handle)
 
     def status(self, session_id: str) -> dict[str, Any]:
@@ -361,7 +403,9 @@ class SessionManager:
                 # M11/B5: surface the request, flip session status, and record
                 # it so /ok /no have a row to decide on.
                 self._on_event_compat(
-                    session_id, "reply", f"[chờ duyệt] {event.text} — gõ /ok hoặc /no [lý do]"
+                    session_id,
+                    "reply",
+                    f"[chờ duyệt] {event.text} — xem dòng 3 rồi gõ /ok <mã> hoặc /no <mã>",
                 )
                 self._sync_status(session_id, ProviderStatus.PENDING_APPROVAL)
                 record = getattr(self, "_record_provider_approval", None)
@@ -371,8 +415,13 @@ class SessionManager:
                     except Exception as exc:
                         logger.warning("Recording provider approval failed: %s", exc)
                 return
-            if event.kind in ("text", "result", "system", "log"):
-                stream = "stdout" if event.kind == "text" else "system"
+            if event.kind == "approval_cancelled":
+                self._void_approvals(session_id, event.approval_id or "")
+                self._sync_status(session_id, handle.status)
+                return
+            if event.kind in ("text", "tool", "result", "system", "log"):
+                # "tool" lines say what the AI did: they belong in the reply.
+                stream = "stdout" if event.kind in ("text", "tool") else "system"
                 self._on_event_compat(session_id, stream, event.text)
             if event.is_result or handle.status in (
                 ProviderStatus.RUNNING,
@@ -392,12 +441,14 @@ class SessionManager:
                     (pid, session_id, pid),
                 )
             if event.is_result:
+                self._void_approvals(session_id)
                 self._end_turn(session_id, (event.text or "lỗi") if event.is_error else "")
                 if self.current_ref(session_id):
                     # The next queued prompt starts now. Reporting IDLE/ERROR
                     # would make the sheet fail it.
                     self._sync_status(session_id, ProviderStatus.RUNNING)
             elif handle.status == ProviderStatus.ERROR:
+                self._void_approvals(session_id)
                 self._fail_turns(session_id, handle.last_error or "provider error")
 
         return cb

@@ -1,7 +1,7 @@
 # Sprint Plan – Remote AI Controller (cá nhân)
 
-**Chốt ngày:** 2026-12-29
-**Nguồn:** [main.md](../main.md) v3.0
+**Chốt ngày:** 2026-12-29 · **Bổ sung:** 2026-12-30 (S7, S8)
+**Nguồn:** [main.md](../main.md) v3.1
 
 ## Tổng quan
 
@@ -13,6 +13,9 @@
 | S3 | Nối Agent với Claude | S1, S2 | **Bản dùng được đầu tiên** |
 | S4 | Codex và duyệt lệnh | S3 | Đủ chức năng |
 | S5 | Ổn định và triển khai | S4 | Chạy hằng ngày |
+| S6 | Sửa lỗi sau review | S5 | Giao thức và giao diện khớp nhau |
+| S7 | Dropdown, cố định 4 dòng, đổi session | S6, S2 đã deploy | Chuyển dự án/session bằng dropdown |
+| S8 | Tương đương hành vi CLI | S0-4, S3, S4 | Thấy hành động và duyệt như CLI |
 
 Sprint chỉ đóng khi đạt Exit. Test pass mà chưa chạy thật không tính là xong (với S2 trở đi).
 
@@ -21,7 +24,7 @@ Sprint chỉ đóng khi đạt Exit. Test pass mà chưa chạy thật không t�
 - [ ] S0-1 Commit test đang untracked và tài liệu mới
 - [ ] S0-2 Deploy thử Web App, POST từ máy A, đo độ trễ
 - [ ] S0-3 Thử `onEdit` + `LockService`: chuyển lệnh và đổi session
-- [ ] S0-4 Thử Claude headless xin phép và nhận trả lời (chưa được chứng minh)
+- [x] S0-4 Thử Claude headless xin phép và nhận trả lời — **làm được** (2026-12-30, Claude Code 2.1.356): thêm `--permission-prompt-tool stdio`, CLI gửi `control_request` `can_use_tool`, trả `control_response` `allow`/`deny`. Đã thử tool `Write`, cả 2 nhánh
 - [ ] S0-5 Xác định các chế độ quyền của Claude và Codex cho `/mode`
 
 **Exit:** có kết quả S0-2 đến S0-5. Nếu S0-4 không làm được thì `/ok`, `/no` chỉ áp dụng cho Codex, Claude giới hạn bằng chế độ quyền.
@@ -108,6 +111,68 @@ Thay thế hoàn toàn `Code.gs` + `Sidebar.html` bằng bộ file `.js` theo ki
 - [x] S6-7 Contract test Apps Script ↔ Agent (`tests/test_contract.py`)
 
 **Còn lại:** S0-2…S0-5 và toàn bộ mục "cần bạn" của S2–S5 (deploy, CLI thật).
+
+## S7 – Dropdown, cố định 4 dòng, đổi session (main.md §3)
+
+- [x] S7-1 Agent gửi danh sách dự án (`project_id`, tên) trong `sync` khi khởi động và khi đổi; Apps Script lưu lại. Hiện **chưa có** dù main.md §4 đã ghi — `apps_script_client.py`, `agent_core.py`, `WebAppApi.js`
+- [x] S7-2 Bố cục 4 dòng cố định: tiêu đề cột xuống dòng 4, `FIRST_DATA_ROW = 5`, lệnh hệ thống theo nhóm ở M1:Q4 (thêm cột Q), bảng lệnh mẫu từ dòng 5, gợi ý duyệt ở dòng 3, `HISTORY_LIMIT = 9`; chạy lại setup trên Sheet cũ không mất lệnh mẫu, ghi chú, lịch sử — `Views.js`, `Setup.js`
+- [x] S7-3 Dropdown Dự án (B1) và Session (B2) bằng data validation; `onEdit` xử lý chọn; `/open`, `/new` cập nhật ngược lại dropdown — `OnEdit.js`, `Views.js`
+- [x] S7-4 Đổi session: xóa vùng lịch sử (nội dung và định dạng) rồi dựng lại; con trỏ về F2 — `Views.js`
+- [x] S7-5 Ghi chú đang gõ không bị gán nhầm lệnh khi vùng giữa vừa dựng lại (`onNote_` đang tra theo số dòng hiện tại)
+- [x] S7-6 Test Node + contract, cập nhật `docs/user-guide.md`, `docs/appsscript-deploy.md` (gồm bước nâng cấp Sheet đã deploy)
+
+**Ca kiểm thử:**
+
+| Loại | Ca |
+|---|---|
+| Chính thường | Chọn dự án → danh sách session lọc đúng; chọn session → lịch sử đúng; `/open` → dropdown đổi theo |
+| Bất thường | Xóa/dán giá trị lạ vào dropdown; chọn session vừa bị xóa; chọn dự án đã gỡ khỏi config; máy A tắt (danh sách dự án giữ bản cuối); chọn khi session đang chạy |
+| Biên | 0 và 1 session; 10 session; 2 session trùng tên; 0, 9, 10 lệnh; trả lời > 1000 ký tự; đổi từ lịch sử dài sang lịch sử rỗng |
+
+**Code xong 2026-12-30**, mới chạy trên bản giả lập Apps Script, **chưa thử trên Google Sheet thật** (dropdown, ô gộp, con trỏ về F2, độ rộng cột). S7-5 chỉ thu hẹp được: đang gõ dở ghi chú mà lịch sử dịch dòng thì ghi chú vẫn vào lệnh đang nằm ở dòng đó.
+
+**Exit:** trên Sheet thật, cuộn xuống cuối vẫn thấy 4 dòng đầu; đổi qua lại 2 session không sót dòng.
+
+## S8 – Tương đương hành vi CLI (main.md §8)
+
+Kết quả đối chiếu 2026-12-30, **chỉ đọc code, chưa chạy CLI thật**:
+
+| Hành vi CLI | Sheet hiện tại | Kết luận |
+|---|---|---|
+| Gửi prompt, hỏi tiếp cùng ngữ cảnh | Một process/thread mỗi session | Đạt |
+| Gõ tiếp khi đang chạy | Xếp hàng, gửi sau | Đạt (Claude); Codex cần thử |
+| Esc ngắt lượt | `/stop` | Đạt |
+| Resume hội thoại | `/resume`, tự resume sau restart | Đạt, cần thử thật |
+| Trả lời hiện dần | Theo khối, mỗi chu kỳ poll 4–60s | Khác, chấp nhận |
+| Thấy tool đang chạy, file đã sửa | Claude: adapter bỏ qua `tool_use`. Codex: log lệnh gửi ở stream `system` nên Sheet lọc mất; `fileChange` không xử lý | **Thiếu** → S8-1 |
+| Hỏi quyền trước khi làm | Claude: không truyền kênh trả lời nên tool cần quyền bị **tự động từ chối**; `resolve_approval` không làm gì. Codex: `approval_policy` mặc định `never` | **Thiếu** → S8-2 |
+| Lịch sử hội thoại đầy đủ | 50 lệnh gần nhất, xóa sau `output_retention_days: 7` | Khác, chấp nhận (sẽ còn 9 lệnh, S7-2) |
+| `/clear`, `/compact`, `/model` | Báo "Lệnh không hợp lệ" | **Thiếu** → S8-4 |
+| Xem model, context, chi phí | `/status` không có | Thiếu → S8-4 |
+
+- [x] S8-1 Hiện tóm tắt tool/lệnh/file ở "Trả lời" (1 dòng mỗi hành động, cắt ngắn, không đổ nội dung file)
+- [ ] S8-2 **(ưu tiên 1)** Duyệt giữa lượt cho Claude — `claude_provider.py` · *code xong 2026-12-30, Codex mặc định `on-request`; còn thử từ Sheet thật và thử Codex*
+  - Thêm `--permission-prompt-tool stdio`; xử lý `control_request` `can_use_tool` thành `approval_request`; `resolve_approval` trả `control_response`
+  - Sheet hiện tên tool + lệnh/đường dẫn trước khi `/ok`
+  - Ca thử: `/ok`, `/no`, quá hạn (tự từ chối), `/stop` khi đang chờ, 2 yêu cầu liên tiếp, 2 session cùng chờ, agent restart khi đang chờ
+  - Đã thử thật qua `AgentCore` (Claude Code 2.1.356): `Write` `/ok` và `/no`, `Bash`, `/stop` khi đang chờ, prompt sau `/stop`, 2 yêu cầu trong một lượt. Mới kiểm bằng test giả lập: quá hạn, `AskUserQuestion`, 2 session, restart. Chưa kiểm: `Edit`. `stdio` không có trong `--help`
+  - Đặt hạn chờ riêng cho Claude (đang dùng chung `codex.approval_timeout_seconds`)
+  - Chốt `approval_policy` mặc định cho Codex
+- [x] S8-3 Hiện dòng "còn N lệnh cũ hơn đã ẩn"
+- [x] S8-4 Chốt danh sách lệnh CLI cần hỗ trợ (`/clear`, `/model`, `/compact`, `/status` mở rộng) và thử lệnh nào headless chạy được
+- [ ] S8-5 Smoke test từng dòng của bảng trên bằng CLI thật, ghi phiên bản CLI
+  - **Claude Code 2.1.356: đạt** qua Apps Script giả lập + agent thật: `/new`, `/model`, prompt, `Write` `/ok`, `Bash` `/no`, `/context`, `/status`, `/compact` (còn nhớ sau nén), `/clear` (quên sau xóa). `/stop` đã thử ở S8-2
+  - **Codex 0.180.0: chưa đạt** — mạng máy thử chặn (403, `EX248-02-DL`), mọi lượt gọi model đều lỗi. Tool line, `/model`, `/compact`, duyệt quyền mới kiểm theo schema và test giả lập
+  - Chưa thử trên Google Sheet thật
+
+**Exit:** các dòng "bắt buộc" ở main.md §8 đạt trên CLI thật.
+
+## Đã chốt (2026-12-30)
+
+- Lệnh hệ thống chia 5 nhóm vào cột M–Q, nằm trong 4 dòng cố định.
+- Chọn dự án: lọc session và mở session gần nhất.
+- Lịch sử: mới nhất ở trên, hiện 9 lệnh, dữ liệu giữ 7 ngày.
+- **Thứ tự làm: S8-2 trước S7**, vì hiện Claude bị từ chối quyền nên không làm được việc.
 
 ## Lỗi trong code hiện tại
 

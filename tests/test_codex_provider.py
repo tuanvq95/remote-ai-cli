@@ -7,6 +7,7 @@ No real codex CLI needed.
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 import time
@@ -272,17 +273,25 @@ def test_server_death_fails_every_session() -> None:
 
 
 def test_approval_answers_match_the_protocol() -> None:
-    server, _handle, _events = make_server()
+    server, handle, events = make_server()
     sent = capture(server)
-    asked = {"network": {"enabled": True}}
+    asked = {
+        "network": {"enabled": True},
+        "fileSystem": {"read": ["C:/fixture/in"], "write": ["C:/fixture/out"]},
+    }
     for req_id, method in ((1, "commandExecution"), (2, "permissions"), (3, "permissions")):
-        params = {"threadId": "thread-1", "permissions": asked}
+        scope = {"permissions": asked} if method == "permissions" else {"command": "echo fixture"}
+        params = {"threadId": "thread-1", **scope}
         server._dispatch(
             {"id": req_id, "method": f"item/{method}/requestApproval", "params": params}
         )
-    server.answer_approval("1", True)
-    server.answer_approval("2", True)
-    server.answer_approval("3", False)
+    permission_events = [e for e in events if e.approval_kind == "permissions"]
+    assert len(permission_events) == 2
+    assert all("chỉ lượt này" in e.text for e in permission_events)
+    assert all(json.dumps(asked, ensure_ascii=False, indent=2) in e.text for e in permission_events)
+    server.answer_approval(handle, "1", True)
+    server.answer_approval(handle, "2", True)
+    server.answer_approval(handle, "3", False)
     assert [m["result"] for m in sent] == [
         {"decision": "accept"},
         {"permissions": asked, "scope": "turn"},
@@ -290,7 +299,150 @@ def test_approval_answers_match_the_protocol() -> None:
     ]
     assert sent[0]["id"] == 1  # original type
     with pytest.raises(RuntimeError):
-        server.answer_approval("1", True)
+        server.answer_approval(handle, "1", True)
+
+
+def test_file_change_approval_uses_matching_turn_and_item_without_diff() -> None:
+    server, handle, events = make_server()
+    sent = capture(server)
+    other = ProviderSession(session_id="s2", provider="codex", cwd=".")
+    other.provider_session_id = "thread-2"
+    server.attach("s2", other)
+    params = {"threadId": "thread-1", "turnId": "t1", "itemId": "patch1"}
+    item = {
+        "type": "fileChange",
+        "id": "patch1",
+        "changes": [
+            {"kind": {"type": "add"}, "path": "C:/fixture/new.txt", "diff": "hidden contents"},
+            {"kind": {"type": "delete"}, "path": "C:/fixture/old.txt", "diff": "hidden contents"},
+            {
+                "kind": {"type": "update", "move_path": "C:/fixture/moved.txt"},
+                "path": "C:/fixture/source.txt",
+                "diff": "hidden contents",
+            },
+        ],
+    }
+    item_params = {"threadId": "thread-1", "turnId": "t1", "item": item}
+    server._dispatch({"method": "item/started", "params": item_params})
+    method = "item/fileChange/requestApproval"
+    server._dispatch({"id": 41, "method": method, "params": {**params, "turnId": "other"}})
+    server._dispatch({"id": 40, "method": method, "params": {**params, "threadId": "thread-2"}})
+    server._dispatch({"id": 42, "method": method, "params": {**params, "grantRoot": "C:/fixture"}})
+    [approval] = [e for e in events if e.kind == "approval_request"]
+    assert approval.approval_id == "42"
+    assert 'Thêm: "C:/fixture/new.txt"' in approval.text
+    assert 'Xóa: "C:/fixture/old.txt"' in approval.text
+    assert 'Sửa: "C:/fixture/source.txt" → "C:/fixture/moved.txt"' in approval.text
+    assert 'Gốc xin quyền ghi cho phiên này: "C:/fixture"' in approval.text
+    assert "hidden contents" not in approval.text
+    server.answer_approval(handle, "42", True)
+    server._dispatch({"method": "item/completed", "params": item_params})
+    server._dispatch({"id": 43, "method": method, "params": params})
+    assert sent == [
+        {"id": 41, "result": {"decision": "decline"}},
+        {"id": 40, "result": {"decision": "decline"}},
+        {"id": 42, "result": {"decision": "accept"}},
+        {"id": 43, "result": {"decision": "decline"}},
+    ]
+
+
+def test_network_approval_shows_effective_destination() -> None:
+    server, handle, events = make_server()
+    sent = capture(server)
+    params = {
+        "threadId": "thread-1",
+        "turnId": "t1",
+        "itemId": "i1",
+        "command": "echo fixture",
+        "networkApprovalContext": {"host": "example.test:8443", "protocol": "https"},
+    }
+    server._dispatch(
+        {"id": 51, "method": "item/commandExecution/requestApproval", "params": params}
+    )
+    [approval] = [e for e in events if e.kind == "approval_request"]
+    assert "Đích mạng" in approval.text
+    assert "example.test:8443" in approval.text and "https" in approval.text
+    server.answer_approval(handle, "51", False)
+    assert sent == [{"id": 51, "result": {"decision": "decline"}}]
+
+
+@pytest.mark.parametrize(
+    "kind,scope,result",
+    [
+        ("commandExecution", {"reason": "missing command"}, {"decision": "decline"}),
+        ("commandExecution", {"command": "x" * 4000}, {"decision": "decline"}),
+        (
+            "commandExecution",
+            {"command": "echo fixture", "networkApprovalContext": {"protocol": "https"}},
+            {"decision": "decline"},
+        ),
+        ("permissions", {"permissions": {}}, {"permissions": {}, "scope": "turn"}),
+        (
+            "permissions",
+            {"permissions": {"other": True}},
+            {"permissions": {}, "scope": "turn"},
+        ),
+    ],
+)
+def test_approval_with_undisplayable_scope_is_denied(kind: str, scope: dict, result: dict) -> None:
+    server, handle, events = make_server()
+    sent = capture(server)
+    params = {"threadId": "thread-1", **scope}
+    server._dispatch({"id": 61, "method": f"item/{kind}/requestApproval", "params": params})
+    assert not any(e.kind == "approval_request" for e in events)
+    assert sent == [{"id": 61, "result": result}]
+    with pytest.raises(RuntimeError):
+        server.answer_approval(handle, "61", True)
+
+
+def test_resolved_approval_is_retired_only_for_the_original_session() -> None:
+    server, handle, events = make_server()
+    sent = capture(server)
+    replacement = ProviderSession(session_id="s1", provider="codex", cwd=".")
+    replacement.provider_session_id = "thread-1"
+    method = "item/commandExecution/requestApproval"
+    params = {"threadId": "thread-1", "turnId": "t1", "command": "echo fixture"}
+    server._dispatch({"id": 71, "method": method, "params": params})
+    server._dispatch({"id": 72, "method": method, "params": params})
+    with pytest.raises(RuntimeError):
+        server.answer_approval(replacement, "72", True)
+
+    resolved = {
+        "method": "serverRequest/resolved",
+        "params": {"threadId": "thread-1", "requestId": 71},
+    }
+    server._dispatch(resolved)
+    assert [e.approval_id for e in events if e.kind == "approval_cancelled"] == ["71"]
+    assert handle.status == ProviderStatus.PENDING_APPROVAL
+    with pytest.raises(RuntimeError):
+        server.answer_approval(handle, "71", True)
+
+    server.answer_approval(handle, "72", False)
+    server._dispatch({**resolved, "params": {"threadId": "thread-1", "requestId": 72}})
+    assert [e.approval_id for e in events if e.kind == "approval_cancelled"] == ["71"]
+    assert not server.has_pending_approval(handle)
+    assert sent == [{"id": 72, "result": {"decision": "decline"}}]
+
+
+def test_completed_turn_no_longer_accepts_a_provider_decision() -> None:
+    server, handle, _events = make_server()
+    sent = capture(server)
+    server._dispatch(
+        {
+            "id": 81,
+            "method": "item/commandExecution/requestApproval",
+            "params": {"threadId": "thread-1", "turnId": "t1", "command": "echo fixture"},
+        }
+    )
+    server._dispatch(
+        {
+            "method": "turn/completed",
+            "params": {"threadId": "thread-1", "turn": {"id": "t1", "status": "interrupted"}},
+        }
+    )
+    with pytest.raises(RuntimeError):
+        server.answer_approval(handle, "81", True)
+    assert sent == []
 
 
 @pytest.mark.skipif(os.name != "nt", reason="npm shims are .cmd files on Windows")
@@ -303,3 +455,30 @@ def test_silent_server_times_out_instead_of_hanging(tmp_path: Path) -> None:
         server.start()
     assert time.monotonic() - started < 15
     assert not server.alive()
+
+
+def test_actions_are_reported_one_line_each() -> None:
+    server, _handle, events = make_server()
+    for item in (
+        {"type": "commandExecution", "command": "npm test", "status": "failed", "exitCode": 1},
+        {"type": "fileChange", "changes": [{"path": "a.py"}], "status": "completed"},
+    ):
+        params = {"threadId": "thread-1", "item": item}
+        server._dispatch({"method": "item/completed", "params": params})
+    lines = [e.text for e in events if e.kind == "tool"]
+    assert lines == ["▸ Lệnh: npm test (exit 1)", "▸ Sửa file: a.py"]
+
+
+def test_model_and_compact_commands() -> None:
+    server, handle, events = make_server()
+    sent: list[tuple[str, dict]] = []
+    server.request_async = lambda m, p, on_error=None: sent.append((m, p))  # type: ignore
+    server.submit_prompt("s1", "/model gpt-x")
+    assert sent == [] and events[-1].is_result and handle.extra["model_override"] == "gpt-x"
+    server.submit_prompt("s1", "hello")
+    assert sent[-1][0] == "turn/start" and sent[-1][1]["model"] == "gpt-x"
+    server._dispatch(
+        {"method": "turn/completed", "params": {"threadId": "thread-1", "turn": {"id": "t"}}}
+    )
+    server.submit_prompt("s1", "/compact")
+    assert sent[-1] == ("thread/compact/start", {"threadId": "thread-1"})
