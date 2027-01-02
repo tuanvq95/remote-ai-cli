@@ -1,10 +1,14 @@
-# Cổng máy B và gỡ giao diện ô — Kế hoạch triển khai (S9, S13)
+# Cổng Client và dùng song song với Google Sheet — Kế hoạch triển khai (S9, S13)
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Web App nhận lệnh từ All-in-One và trả lại hội thoại, sau đó gỡ giao diện ô trên Google Sheet.
+**Goal:** Web App nhận lệnh từ All-in-One và trả lại hội thoại. Google Sheet vẫn dùng độc lập được như cũ, không cần All-in-One.
 
-**Architecture:** Thêm hai hành động `submit`, `view` vào `doPost`, dùng mã riêng `CLIENT_TOKEN`. Mỗi dòng trong `_data` mang số `rev`; máy B gửi `since` để chỉ nhận phần thay đổi. S9 chỉ thêm, không gỡ gì; S13 mới gỡ giao diện ô.
+**Thay đổi 2027-01-02:** S13 trước đây gỡ giao diện ô. Nay giữ lại, vì có trường hợp không dùng All-in-One.
+
+**Tên gọi:** *AI Server* là máy chạy agent, Claude và Codex. *Client* là nơi điều khiển: Google Sheet hoặc All-in-One.
+
+**Architecture:** Thêm hai hành động `submit`, `view` vào `doPost`, dùng mã riêng `CLIENT_TOKEN`. Mỗi dòng trong `_data` mang số `rev`; Client gửi `since` để chỉ nhận phần thay đổi. S9 và S13 đều không gỡ gì khỏi giao diện ô.
 
 **Tech Stack:** Apps Script (V8), Node `node --test`, Python ≥ 3.11, pytest, mypy strict, ruff.
 
@@ -28,11 +32,12 @@ node --test appsscript/tests/logic.test.mjs appsscript/tests/webapp.test.mjs
 
 ## Global Constraints
 
-- Không tăng tốc độ hỏi của máy A: giữ 4 / 25 / 60 giây.
+- Không tăng tốc độ hỏi của AI Server: giữ 4 / 25 / 60 giây.
 - `CLIENT_TOKEN` chỉ gọi được `submit`, `view`. `AGENT_TOKEN` chỉ gọi được `sync`, `claim`, `setup`.
 - Mã không xuất hiện trong log, URL, ô Sheet, Git.
 - Gửi lại cùng `command_id` không tạo lệnh thứ hai.
 - Mọi lần ghi đi qua `withStore` (giữ khoá), tìm dòng theo `row_id`.
+- Giao diện ô trên Google Sheet luôn dùng được một mình, kể cả khi chưa từng cài All-in-One.
 - Lịch sử giữ 7 ngày. Không xoá lệnh mẫu, ghi chú hay trang tính nào của người dùng.
 - Chuỗi hiển thị cho người dùng bằng tiếng Việt.
 
@@ -41,16 +46,16 @@ node --test appsscript/tests/logic.test.mjs appsscript/tests/webapp.test.mjs
 1. Tin dài hơn 45.000 ký tự: phải báo lỗi, không được cắt ngầm rồi gửi cho AI (Task 9.3).
 2. Mạng đứt sau khi Web App đã nhận: app gửi lại, AI chỉ chạy một lần (Task 9.3).
 3. Duyệt một yêu cầu đã hết hạn hoặc thuộc session khác: từ chối, không duyệt nhầm (Task 9.3).
-4. Tạo chat mới thất bại (dự án bị gỡ khỏi máy A): lỗi phải còn nhìn thấy trong đúng cuộc chat (Task 9.3).
+4. Tạo chat mới thất bại (dự án bị gỡ khỏi AI Server): lỗi phải còn nhìn thấy trong đúng cuộc chat (Task 9.3).
 5. Sheet cũ chưa có cột `rev`: lần đọc đầu vẫn đủ lịch sử (Task 9.2).
 
 ---
 
-# S9 — Cổng cho máy B
+# S9 — Cổng cho Client
 
 **Exit:** Task 9.6 đạt trên Google Sheet thật. Giao diện ô vẫn dùng được như cũ.
 
-### Task 9.1: Mã riêng cho máy B
+### Task 9.1: Mã riêng cho Client
 
 **Files:** Modify `appsscript/WebAppApi.js`, `appsscript/Setup.js`; Test `appsscript/tests/webapp.test.mjs`
 
@@ -159,9 +164,9 @@ Quy tắc:
 - Đã có lệnh cùng id: trả trạng thái hiện tại, `duplicate: true`, không ghi gì.
 - `text` dài hơn 45.000 ký tự: `error: "Tin quá dài (tối đa 45.000 ký tự)"`, không ghi gì.
 - `new_session`: tạo lệnh `/new` id `<command_id>-new`, tạo session giữ chỗ, rồi tạo lệnh prompt id `command_id` trỏ tới session đó. `title` gộp khoảng trắng, tối đa 60 ký tự, trống thì lấy đoạn đầu của `text`.
-- `/new` từ máy B thất bại: giữ session giữ chỗ với trạng thái `ERROR` và giữ lỗi trong session đó (không trả về session trước như giao diện ô).
+- `/new` từ Client thất bại: giữ session giữ chỗ với trạng thái `ERROR` và giữ lỗi trong session đó (không trả về session trước như giao diện ô).
 - `/ok`, `/no` phải kèm `approval_id` đang `PENDING` và cùng `session_id`, sai thì lệnh `FAILED` với `"Yêu cầu đã hết hiệu lực"`.
-- `/open` từ máy B: `FAILED` với `"Chọn cuộc chat trong danh sách bên trái"`.
+- `/open` từ Client: `FAILED` với `"Chọn cuộc chat trong danh sách bên trái"`.
 - Không đọc và không đổi `open_session`.
 
 - [ ] **Step 1:** Viết test (mỗi dòng là một test):
@@ -170,7 +175,7 @@ Quy tắc:
 def test_submit_same_id_runs_once(env): ...          # gửi 2 lần → provider nhận đúng 1 prompt; lần 2 duplicate is True
 def test_submit_too_long_is_refused(env): ...        # 45_001 ký tự → success False/ error; _data không đổi
 def test_submit_new_session_then_prompt(env): ...    # 1 request → ("start", ...) rồi ("prompt", sid, text); title == đoạn đầu
-def test_new_session_title_may_have_spaces(env): ... # title "Sửa lỗi login" giữ nguyên ở session trên máy A
+def test_new_session_title_may_have_spaces(env): ... # title "Sửa lỗi login" giữ nguyên ở session trên AI Server
 def test_failed_new_keeps_error_in_its_session(env): ... # project_id lạ → session ERROR, commands có lỗi
 def test_submit_does_not_move_the_sheet_selection(env): ... # open_session trước và sau bằng nhau
 def test_approve_needs_the_matching_request(env): ...# approval của session khác hoặc đã quyết → FAILED, provider không nhận gì
@@ -181,9 +186,9 @@ def test_sample_command_expands(env): ...            # "/review a.py" → prompt
 - [ ] **Step 2:** Chạy, kỳ vọng FAIL. **Step 3:** Cài đặt. **Step 4:** **CHECK** đạt, toàn bộ test giao diện ô cũ vẫn PASS.
 - [ ] **Step 5:** Commit `feat(s9): submit commands from the client`.
 
-### Task 9.4: Lệnh không bị treo sau khi máy A khởi động lại
+### Task 9.4: Lệnh không bị treo sau khi AI Server khởi động lại
 
-Hai trường hợp treo đã ghi ở `docs/sprint-deploy-test-plan.md` (mục "High · Phục hồi lệnh"). Với tab mới, lệnh treo khiến máy B hỏi mãi.
+Hai trường hợp treo đã ghi ở `docs/sprint-deploy-test-plan.md` (mục "High · Phục hồi lệnh"). Với tab mới, lệnh treo khiến Client hỏi mãi.
 
 **Files:** Modify `src/remote_ai_cli/agent_core.py` (`_reconcile_boot`), `src/remote_ai_cli/repositories.py`; Test `tests/test_s5_recovery.py`
 
@@ -201,54 +206,84 @@ Hai trường hợp treo đã ghi ở `docs/sprint-deploy-test-plan.md` (mục "
 
 ### Task 9.6: Chạy thật (cần bạn)
 
-- [ ] **Step 1:** Trước khi deploy bản mới, xác nhận bản hiện tại chạy thật: gõ một prompt ở ô `F2`, nhận được trả lời từ máy A.
+- [ ] **Step 1:** Trước khi deploy bản mới, xác nhận bản hiện tại chạy thật: gõ một prompt ở ô `F2`, nhận được trả lời từ AI Server.
 - [ ] **Step 2:** Sao lưu Sheet (**File → Make a copy**), dán 8 file, chạy `setupRai`, tạo **New version** cho deployment.
-- [ ] **Step 3:** Chạy `client-smoke.ps1` từ máy B. Kỳ vọng `PASS`. Ghi thời gian trung bình của `view` lúc không đổi và lúc có đổi vào SPRINT_PLAN.
+- [ ] **Step 3:** Chạy `client-smoke.ps1` từ Client. Kỳ vọng `PASS`. Ghi thời gian trung bình của `view` lúc không đổi và lúc có đổi vào SPRINT_PLAN.
 - [ ] **Step 4:** Gõ lại một prompt ở ô `F2`. Kỳ vọng giao diện ô vẫn chạy.
 
 ---
 
-# S13 — Gỡ giao diện ô
+# S13 — Google Sheet và All-in-One dùng song song
 
-Chỉ bắt đầu khi S12 đã dùng thật ít nhất một tuần làm việc không phải mở Sheet.
+Google Sheet vẫn là một Client đầy đủ: ai không dùng All-in-One thì điều khiển bằng Sheet như cũ. S13 không gỡ gì, chỉ giảm request thừa và khoá lại bằng test rằng hai Client không làm hỏng nhau.
+
+Làm được ngay sau S9, không phải chờ S12. Riêng cách dùng 2 và 3 ở Task 13.4 cần S12.
+
+| Cách dùng | Cần cài | `CLIENT_TOKEN` |
+|---|---|---|
+| 1. Chỉ Google Sheet | AI Server, Apps Script | Không cần |
+| 2. Chỉ All-in-One | AI Server, Apps Script, All-in-One | Cần |
+| 3. Cả hai | Như cách 2 | Cần |
+
+**Luôn đúng ở cả ba cách:**
+
+- Giữ nguyên `OnEdit.js`, `Views.js`, trang `Điều khiển`, ô nhập `F2`, hai dropdown, cột Ghi chú và bảng lệnh mẫu từ dòng 5.
+- Lệnh mẫu chỉ có một nơi: bảng trên trang `Điều khiển`. All-in-One đọc từ đó.
+- Lệnh gửi từ All-in-One không đổi session đang mở trên Sheet.
+- Một yêu cầu duyệt chỉ được trả lời một lần, ở Client nào trước thì tính Client đó.
 
 **Exit:** Task 13.4 đạt.
 
 ### Task 13.1: Gộp tín hiệu "còn sống" vào request hỏi lệnh
 
-**Files:** Modify `src/remote_ai_cli/transport_apps_script.py`; Test `tests/test_s3_transport.py`
+**Files:** Modify `src/remote_ai_cli/transport_apps_script.py`; Test `tests/test_s3_transport.py`, `tests/test_contract.py`
 
 **Interfaces:** `mirror_host(row)` chỉ bật cờ `_heartbeat_due`. Lần `fetch_commands()` kế tiếp gửi `heartbeat=True` rồi tắt cờ. Request lỗi thì giữ cờ.
 
-- [ ] **Step 1:** Test: `test_heartbeat_rides_on_the_next_poll` (gọi `mirror_host` → 0 request; `fetch_commands` → 1 request có `heartbeat`), `test_heartbeat_is_kept_when_the_poll_fails`, `test_idle_hour_sends_60_requests` (giả lập đồng hồ, rảnh lâu 1 giờ → 60 request, trước đây 180).
+- [ ] **Step 1:** Test: `test_heartbeat_rides_on_the_next_poll` (gọi `mirror_host` → 0 request; `fetch_commands` → 1 request có `heartbeat`), `test_heartbeat_is_kept_when_the_poll_fails`, `test_idle_hour_sends_60_requests` (giả lập đồng hồ, rảnh lâu 1 giờ → 60 request, trước đây 180). Thêm vào `tests/test_contract.py`: `test_sheet_clock_moves_while_idle` (rảnh, chỉ có heartbeat đi kèm request hỏi lệnh → "Giờ AI Server" trên Sheet vẫn cập nhật).
 - [ ] **Step 2:** FAIL → cài đặt → **CHECK** đạt → commit `perf(s13): send the heartbeat with the poll`.
 
-### Task 13.2: Chuyển lệnh mẫu sang trang "Lệnh mẫu"
+### Task 13.2: Test hai Client dùng chung và dùng riêng
 
-**Files:** Create `appsscript/Samples.js`; Modify `appsscript/Setup.js`; Test `tests/test_client_api.py`
+**Files:** Modify `tests/test_client_api.py`, `tests/contract_env.py`, `tests/appsscript_bridge.mjs`. Chỉ sửa `appsscript/` khi có test FAIL.
 
-**Interfaces:** `readSamples_(spreadsheet) → { [name]: { description, claude, codex } }` đọc trang `Lệnh mẫu` (hàng 1: `Lệnh | Mô tả | Claude | Codex`), thay `readTemplates_`. `migrateSamples_(spreadsheet)` chép từ `Điều khiển` một lần.
+**Interfaces:** bridge thêm thao tác `deleteProperty({ name })` để giả lập Sheet chưa có `CLIENT_TOKEN`.
 
-- [ ] **Step 1:** Test: `test_samples_move_to_their_own_sheet` (3 lệnh mẫu giữ nguyên nội dung), `test_migration_runs_once` (xoá một lệnh ở trang mới rồi chạy lại `setup` → không hiện lại), `test_sample_starting_with_equals_stays_text`.
-- [ ] **Step 2:** FAIL → cài đặt → **CHECK** đạt → commit `feat(s13): keep sample commands on their own sheet`.
+- [ ] **Step 1:** Viết test:
 
-### Task 13.3: Gỡ giao diện ô
+| Test | Kỳ vọng |
+|---|---|
+| `test_sheet_works_without_a_client_token` | Xoá `CLIENT_TOKEN`: trên Sheet vẫn `/new`, gửi prompt, `/ok`, `/stop`, đổi session được; `view` trả `unauthorized` |
+| `test_chat_from_the_client_continues_on_the_sheet` | Chat tạo từ All-in-One có trong danh sách của Sheet; `/open` rồi gõ tiếp thì vào đúng chat đó |
+| `test_chat_from_the_sheet_continues_on_the_client` | Chat tạo từ Sheet có trong `view`; `submit` tiếp thì Sheet hiện đủ cả hai lượt |
+| `test_request_answered_on_one_client_closes_on_the_other` | Duyệt ở một bên thì bên kia hết gợi ý duyệt; trả lời lần hai bị từ chối, AI chỉ nhận một câu trả lời |
+| `test_note_survives_a_submit` | Ghi chú trên Sheet còn nguyên sau khi All-in-One gửi lệnh |
 
-**Files:** Delete `appsscript/OnEdit.js`, `appsscript/Views.js`; Modify `appsscript/Setup.js`, `appsscript/WebAppApi.js`, `appsscript/Commands.js`, `appsscript/DataStore.js`, `tests/appsscript_bridge.mjs`, `tests/test_contract.py`, `src/remote_ai_cli/agent_core.py`
+- [ ] **Step 2:** Chạy. Test đạt ngay thì giữ làm test hồi quy; test FAIL thì sửa `appsscript/` rồi chạy lại.
+- [ ] **Step 3:** **CHECK** đạt → commit `test(s13): the sheet and the All-in-One client work alone and together`.
 
-- `setup` đổi tên `Điều khiển` thành `Điều khiển (cũ)` và ẩn; không xoá. `Lệnh mẫu` là trang duy nhất hiển thị.
-- Bỏ Script Properties `open_session`, `selected_project`, `shown_approval`, `last_input`.
-- Sửa câu nhắc tới "dòng 3", "cột #", "/open" trong thông báo lỗi và `/help`.
+### Task 13.3: Tài liệu cho ba cách dùng
 
-- [ ] **Step 1:** Chuyển test trong `test_contract.py` sang `submit`/`view`. Mỗi test cũ phải được ghi vào một trong hai nhóm trong mô tả commit: **chuyển** (hành vi còn) hoặc **xoá** (chỉ kiểm bố cục ô: pickers, frozen rows, hint, history 9 dòng, double trigger, note).
-- [ ] **Step 2:** Thêm `test_old_control_sheet_is_hidden_not_deleted` và `test_sync_writes_only_the_data_sheet`.
-- [ ] **Step 3:** Gỡ code → **CHECK** đạt → `grep -rn "renderAll_\|onEdit\|open_session" appsscript` không còn kết quả.
-- [ ] **Step 4:** Commit `refactor(s13): remove the spreadsheet UI`.
+**Files:** Modify `README.md`, `docs/installation.md`, `docs/appsscript-deploy.md`, `docs/user-guide.md`, `docs/troubleshooting.md`, `All_Messenger/README.md`
 
-### Task 13.4: Tài liệu và nghiệm thu (cần bạn)
+- [ ] **Step 1:** `README.md` và `installation.md`: bảng ba cách dùng ở trên, mỗi cách cần cài những gì.
+- [ ] **Step 2:** `appsscript-deploy.md`: ghi rõ `CLIENT_TOKEN` và mục 6 chỉ dành cho người dùng All-in-One. `OnEdit.js` và `Views.js` luôn nằm trong danh sách file cần dán.
+- [ ] **Step 3:** `user-guide.md`: thêm mục "Dùng cùng All-in-One" (lệnh gửi từ app không đổi session trên Sheet, duyệt ở bên nào cũng được, sửa lệnh mẫu trên Sheet).
+- [ ] **Step 4:** Commit `docs(s13): three ways to use the controller`.
 
-- [ ] **Step 1:** Cập nhật `main.md` lên 4.0 (§1, §3, §4), `user-guide.md`, `appsscript-deploy.md`, `troubleshooting.md`, `README.md`.
-- [ ] **Step 2:** Sao lưu Sheet và SQLite, deploy, khởi động lại agent.
-- [ ] **Step 3:** Chạy bảng nghiệm thu S13 trong kế hoạch của All_Messenger.
-- [ ] **Step 4:** Theo dõi 24 giờ ở trang **Executions** của Apps Script: không có lỗi quá giới hạn; ghi số request vào SPRINT_PLAN.
-- [ ] **Step 5:** Diễn tập quay lui: dán lại bản Apps Script trước S13, hiện lại trang `Điều khiển (cũ)`, gõ được một lệnh.
+### Task 13.4: Chạy thật (cần bạn)
+
+- [ ] **Step 1:** Sao lưu Sheet và SQLite, deploy, khởi động lại agent.
+- [ ] **Step 2:** Cách 1, All-in-One đang tắt:
+
+| # | Thao tác trên Sheet | Kỳ vọng |
+|---|---|---|
+| 1 | Chọn dự án, `/new`, gửi prompt, hỏi tiếp | Trả lời đúng ngữ cảnh |
+| 2 | Yêu cầu tạo file rồi `/ok`; yêu cầu chạy lệnh rồi `/no` | File được tạo; lệnh không chạy |
+| 3 | `/stop` giữa lượt rồi gửi tiếp | Lượt dừng, session dùng tiếp được |
+| 4 | Đổi qua lại 2 session bằng dropdown, cuộn xuống cuối | Không sót dòng, vẫn thấy 4 dòng đầu |
+| 5 | Gõ lệnh mẫu `/review`, sửa nội dung rồi gõ lại | Dùng nội dung mới |
+
+- [ ] **Step 3:** Cách 2, không mở Sheet: chạy bảng "Nghiệm thu chung" trong kế hoạch của All_Messenger.
+- [ ] **Step 4:** Cách 3: tạo chat ở All-in-One, hỏi tiếp trên Sheet, duyệt ở All-in-One. Hai bên hiện cùng một hội thoại, mỗi lệnh chạy đúng một lần.
+- [ ] **Step 5:** Theo dõi 24 giờ ở trang **Executions** của Apps Script: không có lỗi quá giới hạn; ghi số request vào SPRINT_PLAN.

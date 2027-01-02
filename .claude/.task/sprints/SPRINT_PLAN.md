@@ -1,6 +1,6 @@
 # Sprint Plan – Remote AI Controller (cá nhân)
 
-**Chốt ngày:** 2026-12-29 · **Bổ sung:** 2026-12-30 (S7, S8), 2027-01-01 (S9–S13)
+**Chốt ngày:** 2026-12-29 · **Bổ sung:** 2026-12-30 (S7, S8), 2027-01-01 (S9–S13), 2027-01-02 (S13: giữ giao diện ô)
 **Nguồn:** [main.md](../main.md) v3.1
 
 ## Tổng quan
@@ -20,14 +20,14 @@
 | S10 | Cài đặt và nền của tab Claude | — (song song S9) | Thông báo theo từng web, báo kết nối được |
 | S11 | Chat trong All-in-One | S9, S10 | **Bản dùng được đầu tiên của tab Claude** |
 | S12 | Điều khiển đủ | S11 | Một ngày làm việc không mở Sheet |
-| S13 | Gỡ giao diện ô | S12 dùng ổn một tuần | Sheet chỉ còn dữ liệu, ít request hơn |
+| S13 | Google Sheet và All-in-One dùng song song | S9; phần thử với app cần S12 | Dùng riêng từng bên hoặc cả hai, ít request hơn |
 
 Sprint chỉ đóng khi đạt Exit. Test pass mà chưa chạy thật không tính là xong (với S2 trở đi).
 
 ## S0 – Thử rủi ro
 
 - [ ] S0-1 Commit test đang untracked và tài liệu mới
-- [ ] S0-2 Deploy thử Web App, POST từ máy A, đo độ trễ
+- [ ] S0-2 Deploy thử Web App, POST từ AI Server, đo độ trễ
 - [ ] S0-3 Thử `onEdit` + `LockService`: chuyển lệnh và đổi session
 - [x] S0-4 Thử Claude headless xin phép và nhận trả lời — **làm được** (2026-12-30, Claude Code 2.1.356): thêm `--permission-prompt-tool stdio`, CLI gửi `control_request` `can_use_tool`, trả `control_response` `allow`/`deny`. Đã thử tool `Write`, cả 2 nhánh
 - [ ] S0-5 Xác định các chế độ quyền của Claude và Codex cho `/mode`
@@ -37,7 +37,7 @@ Sprint chỉ đóng khi đạt Exit. Test pass mà chưa chạy thật không t�
 ## S1 – Sửa lỗi lõi ✅ (2026-12-29, chưa commit theo yêu cầu)
 
 - [x] S1-1 Tách interface transport khỏi `AgentCore` — `transport.py`: Protocol + `SheetsAPIAdapter` (legacy, đến khi thay bằng Apps Script ở S3)
-- [x] S1-2 Dự án và thư mục cho phép đọc từ config máy A (B1) — `projects.py` + `ProjectConfig`; sheet/payload không thêm được project; config.yaml khai báo `projects:`
+- [x] S1-2 Dự án và thư mục cho phép đọc từ config AI Server (B1) — `projects.py` + `ProjectConfig`; sheet/payload không thêm được project; config.yaml khai báo `projects:`
 - [x] S1-3 So sánh đường dẫn theo thư mục (B6) — `paths.path_under_root`; bỏ override `cwd` từ payload (working dir chỉ lấy từ project row)
 - [x] S1-4 Vòng lặp không bị chặn khi chờ duyệt (B4) — lệnh nhạy cảm park ở `WAITING_APPROVAL`; `resume_pending_approvals()` chạy theo nhịp loop; approval không còn tạo 2 lần
 - [x] S1-5 Chỉ một đường ghi output (B7) — xóa `OutputWriter` (2 đường, dupes khi shutdown); events table là buffer duy nhất
@@ -65,11 +65,11 @@ Thay thế hoàn toàn `Code.gs` + `Sidebar.html` bằng bộ file `.js` theo ki
 ## S3 – Nối Agent với Claude ✅ code (2026-12-29, chưa chạy thật)
 
 - [x] S3-1 [apps_script_client.py](../../src/remote_ai_cli/apps_script_client.py): redirect tự follow, timeout, backoff exponential (chỉ retry 5xx/mạng; 4xx và lỗi ứng dụng là final), lock chống chồng request, giới hạn 900KB
-- [x] S3-2 [transport_apps_script.py](../../src/remote_ai_cli/transport_apps_script.py): sync lệnh/output/session/heartbeat; mirror gom batch; decode lệnh gõ của máy B (`classify_typed`); chống trùng nhờ command_id + idempotency SQLite có sẵn
+- [x] S3-2 [transport_apps_script.py](../../src/remote_ai_cli/transport_apps_script.py): sync lệnh/output/session/heartbeat; mirror gom batch; decode lệnh gõ của Client (`classify_typed`); chống trùng nhờ command_id + idempotency SQLite có sẵn
 - [x] S3-3 Polling thích ứng trong `AgentCore._current_poll_interval`: busy 4s / idle 25s / deep-idle 60s (cấu hình được)
 - [x] S3-4 Dispatch: prompt thường → SEND_PROMPT; `/new` → CREATE_SESSION; `/projects`, `/help` trả lời qua event stream; lệnh lạ → FAILED với thông báo tiếng Việt
 - [x] S3-5 `/status`, `/stop`, `/end`, `/resume`, `/mode`, `/ok`, `/no`, `/open <số>` — target session = session cập nhật gần nhất, `/open` đổi target
-- [x] S3-6 `permission_mode`/`allowed_tools`/`approval_policy` đã cấu hình được từ S1; `/mode` từ sheet chỉ ghi yêu cầu (an toàn: không cho xa vượt mức máy A)
+- [x] S3-6 `permission_mode`/`allowed_tools`/`approval_policy` đã cấu hình được từ S1; `/mode` từ sheet chỉ ghi yêu cầu (an toàn: không cho xa vượt mức AI Server)
 - [x] S3-7 `.env.example` + `config.yaml` chuyển sang `RAI_WEBAPP_URL`/`RAI_AGENT_TOKEN`; mode Sheets API cũ giữ làm fallback đến khi deploy thật xác nhận (xóa sau smoke test)
 
 **Test mới:** [test_s3_transport.py](../../tests/test_s3_transport.py) (24 test): classify, decode, batch mirror, cap output, client retry/4xx/app-error/payload-size, dispatch control qua AgentCore.
@@ -103,7 +103,7 @@ Thay thế hoàn toàn `Code.gs` + `Sidebar.html` bằng bộ file `.js` theo ki
 
 **Kiểm chứng:** pytest **155/155** · mypy strict **clean** · ruff check/format **clean** · không commit.
 
-**Còn lại để đóng S5 (cần bạn):** deploy thật + reboot máy A kiểm tra auto-start + chạy 24h đo quota.
+**Còn lại để đóng S5 (cần bạn):** deploy thật + reboot AI Server kiểm tra auto-start + chạy 24h đo quota.
 
 ## S6 – Sửa lỗi sau review ✅ code (2026-12-29, chưa chạy thật)
 
@@ -131,7 +131,7 @@ Thay thế hoàn toàn `Code.gs` + `Sidebar.html` bằng bộ file `.js` theo ki
 | Loại | Ca |
 |---|---|
 | Chính thường | Chọn dự án → danh sách session lọc đúng; chọn session → lịch sử đúng; `/open` → dropdown đổi theo |
-| Bất thường | Xóa/dán giá trị lạ vào dropdown; chọn session vừa bị xóa; chọn dự án đã gỡ khỏi config; máy A tắt (danh sách dự án giữ bản cuối); chọn khi session đang chạy |
+| Bất thường | Xóa/dán giá trị lạ vào dropdown; chọn session vừa bị xóa; chọn dự án đã gỡ khỏi config; AI Server tắt (danh sách dự án giữ bản cuối); chọn khi session đang chạy |
 | Biên | 0 và 1 session; 10 session; 2 session trùng tên; 0, 9, 10 lệnh; trả lời > 1000 ký tự; đổi từ lịch sử dài sang lịch sử rỗng |
 
 **Code xong 2026-12-30**, mới chạy trên bản giả lập Apps Script, **chưa thử trên Google Sheet thật** (dropdown, ô gộp, con trỏ về F2, độ rộng cột). S7-5 chỉ thu hẹp được: đang gõ dở ghi chú mà lịch sử dịch dòng thì ghi chú vẫn vào lệnh đang nằm ở dòng đó.
@@ -176,11 +176,11 @@ Kết quả đối chiếu 2026-12-30, **chỉ đọc code, chưa chạy CLI th�
 
 Thiết kế: [design-aio-chat.md](../design-aio-chat.md). Task chi tiết: [PLAN_S9_S13.md](PLAN_S9_S13.md) (repo này) và `docs/plans/2027-01-01-claude-tab.md` (repo All_Messenger).
 
-**S9 – Cổng cho máy B** (remote-ai-cli)
-- [x] S9-1 Mã riêng cho máy B
+**S9 – Cổng cho Client** (remote-ai-cli)
+- [x] S9-1 Mã riêng cho Client
 - [x] S9-2 `view`: đọc hội thoại theo phần thay đổi
 - [x] S9-3 `submit`: gửi lệnh, chống trùng, duyệt đúng yêu cầu
-- [x] S9-4 Lệnh không treo sau khi máy A khởi động lại
+- [x] S9-4 Lệnh không treo sau khi AI Server khởi động lại
 - [x] S9-5 Hướng dẫn deploy và script gửi thử
 - [ ] S9-6 Chạy thật *(cần bạn)* · S9-1…S9-5 xong 2027-01-01, mới chạy trên bản giả lập Apps Script. Ghi thời gian trung bình của `view` không đổi / có đổi vào đây: … / …
 
@@ -202,13 +202,13 @@ Thiết kế: [design-aio-chat.md](../design-aio-chat.md). Task chi tiết: [PLA
 - [ ] S12-3 Thông báo khi không xem tab
 - [ ] S12-4 Chạy thật, tài liệu *(cần bạn)*
 
-**S13 – Gỡ giao diện ô** (remote-ai-cli)
+**S13 – Google Sheet và All-in-One dùng song song** (remote-ai-cli)
 - [ ] S13-1 Gộp tín hiệu "còn sống" vào request hỏi lệnh
-- [ ] S13-2 Chuyển lệnh mẫu sang trang riêng
-- [ ] S13-3 Gỡ giao diện ô
-- [ ] S13-4 Tài liệu và nghiệm thu *(cần bạn)*
+- [ ] S13-2 Test hai Client dùng riêng và dùng chung
+- [ ] S13-3 Tài liệu cho ba cách dùng
+- [ ] S13-4 Chạy thật *(cần bạn)*
 
-Các mục S7, S8 còn lại về bố cục ô không cần làm nữa. S8-2 và S8-5 (thử duyệt và CLI thật) được kiểm trong S9-6 và S12-4.
+Giao diện ô được giữ lại, nên Exit của S7 và các ca S8-2, S8-5 trên Google Sheet thật vẫn phải đạt. Chúng được kiểm trong S13-4 (cách 1, chỉ dùng Sheet).
 
 ## Đã chốt (2026-12-30)
 
