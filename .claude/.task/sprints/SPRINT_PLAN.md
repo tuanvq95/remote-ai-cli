@@ -219,7 +219,9 @@ Cửa sổ Windows bằng tkinter, mở bằng `manager.cmd`. Đã cân nhắc t
 - [x] S14-3 Session: tạo, mở tiếp, dừng lượt, đóng. Lệnh đi qua bảng `commands` của SQLite (id `local-…`), không mở cổng mạng, không cần duyệt
 - [x] S14-4 Mở tiếp session Claude có sẵn trên máy; chỉ cửa sổ quản lý làm được, Client thì không
 - [x] S14-5 Số token Claude theo ngày, dự án, session
-- [ ] S14-6 Phần trăm hạn mức của gói và số liệu Codex *(chưa làm: dữ liệu trên máy không có)*
+- [x] S14-6 Phần trăm và giờ reset của hạn mức Claude (5 giờ, tuần), hỏi qua `get_usage` của Claude CLI, không tốn token
+- [x] S14-7 Icon cho cửa sổ quản lý
+- [ ] S14-8 Số liệu Codex
 
 ## Đã chốt (2026-12-30)
 

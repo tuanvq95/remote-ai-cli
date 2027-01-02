@@ -1,7 +1,8 @@
 """What the manager window does, without the window (see manager_window).
 
-It never talks to the Web App or to Claude. The agent does, and takes its
-orders from the same SQLite file it keeps everything else in.
+It never talks to the Web App, and asks Claude only for the plan limits. The
+agent does the rest, and takes its orders from the same SQLite file it keeps
+everything else in.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from remote_ai_cli.claude_history import (
     open_sessions,
     usage_by,
 )
+from remote_ai_cli.claude_limits import Limit, read_limits
 from remote_ai_cli.config import PROJECT_ROOT
 from remote_ai_cli.db import Database
 from remote_ai_cli.project_list import (
@@ -101,6 +103,7 @@ class Manager:
         history: ClaudeHistory | None = None,
         run_powershell: Callable[[list[str]], str] | None = None,
         open_elsewhere: Callable[[], set[str]] = open_sessions,
+        ask_limits: Callable[[str], list[Limit]] = read_limits,
     ) -> None:
         self.root = root
         self.config_file = root / "config.yaml"
@@ -111,6 +114,7 @@ class Manager:
         self.history = history or ClaudeHistory()
         self._powershell = run_powershell or _powershell
         self._open_elsewhere = open_elsewhere
+        self._read_limits = ask_limits
         self._last_held = float("-inf")
 
     # --- the agent ---------------------------------------------------------------
@@ -301,6 +305,11 @@ class Manager:
             time.sleep(0.3)
 
     # --- usage -------------------------------------------------------------------
+
+    def limits(self) -> list[Limit]:
+        """Plan limits of Claude. Starts the CLI, so it takes a second or two."""
+        claude = self._agent_config().get("claude") or {}
+        return self._read_limits(str(claude.get("exe") or ""))
 
     def usage(self, by: str, days: int | None) -> list[UsageRow]:
         """Every Claude session on this computer; `days` counts today."""

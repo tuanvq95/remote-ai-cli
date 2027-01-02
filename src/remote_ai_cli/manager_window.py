@@ -11,13 +11,16 @@ import ctypes
 import os
 import queue
 import threading
+import time
 import tkinter as tk
 from collections.abc import Callable
 from datetime import datetime
+from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from typing import Any
 
 from remote_ai_cli.claude_history import UsageRow
+from remote_ai_cli.claude_limits import NOT_READ, Limit, LimitsError
 from remote_ai_cli.manager import (
     BUSY,
     BY_DAY,
@@ -39,7 +42,10 @@ from remote_ai_cli.manager import (
 from remote_ai_cli.project_list import SetupError
 
 TITLE = "Quản lý AI Server"
+ICON = Path(__file__).with_name("manager.ico")
 REFRESH_MS = 3000
+LIMITS_SECONDS = 300.0  # each reading starts the Claude CLI
+LIMITS_RETRY_SECONDS = 30.0  # after a period ended
 STATES = {
     RUNNING: ("#1a7f37", "Đang chạy"),
     STARTING: ("#b36b00", "Đang khởi động"),
@@ -54,8 +60,9 @@ PERIODS: dict[str, int | None] = {
 }
 USAGE_NOTE = (
     "Chỉ tính Claude trên máy này, kể cả ngoài agent, theo dữ liệu Claude còn giữ. "
-    "Dữ liệu đó không có phần trăm hạn mức của gói."
+    "Hạn mức là của cả tài khoản Claude, kể cả trên máy khác."
 )
+WEEKDAYS = ("Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy", "Chủ Nhật")
 
 
 def _when(moment: datetime | None) -> str:
@@ -68,6 +75,24 @@ def _when(moment: datetime | None) -> str:
     if days == 1:
         return local.strftime("Hôm qua %H:%M")
     return local.strftime("%d/%m/%Y")
+
+
+def _reset_text(moment: datetime | None, now: datetime) -> str:
+    if moment is None:
+        return "Chưa dùng trong kỳ này"
+    minutes = int((moment - now).total_seconds() // 60)
+    if minutes < 0:
+        return "Vừa reset"
+    local = moment.astimezone()
+    days = (local.date() - now.astimezone().date()).days
+    day = {0: "hôm nay", 1: "ngày mai"}.get(days, f"{WEEKDAYS[local.weekday()]} {local:%d/%m}")
+    if minutes >= 24 * 60:
+        left = f"{minutes // (24 * 60)} ngày {minutes // 60 % 24} giờ"
+    elif minutes >= 60:
+        left = f"{minutes // 60} giờ {minutes % 60} phút"
+    else:
+        left = f"{minutes} phút"
+    return f"Reset lúc {local:%H:%M} {day} (còn {left})"
 
 
 def _number(value: int) -> str:
@@ -135,8 +160,14 @@ class ManagerWindow:
         self._read_again = False
         self._timer = ""
         self._closing = False
+        self._limits: list[Limit] = []
+        self._limits_problem = ""
+        self._limits_read_at = float("-inf")
+        self._limits_reading = False
 
         root.title(TITLE)
+        with contextlib.suppress(tk.TclError):  # a missing icon is no reason to stop
+            root.iconbitmap(default=str(ICON))  # type: ignore[no-untyped-call]
         root.minsize(_scaled(root, 760), _scaled(root, 480))
         root.geometry(f"{_scaled(root, 900)}x{_scaled(root, 560)}")
         root.protocol("WM_DELETE_WINDOW", self.close)
@@ -232,7 +263,12 @@ class ManagerWindow:
         self.project_table.tree.bind("<<TreeviewSelect>>", lambda _: self._update_buttons())
 
     def _build_usage(self) -> None:
-        tab = self._tab("Mức sử dụng")
+        tab = self.usage_tab = self._tab("Mức sử dụng")
+        self.limits_label = ttk.Label(
+            tab, text="Đang đọc hạn mức Claude…", wraplength=_scaled(tab, 820)
+        )
+        self.limits_label.pack(anchor="w", pady=(0, 12))
+        self.tabs.bind("<<NotebookTabChanged>>", lambda _: self._read_limits())
         bar = ttk.Frame(tab)
         bar.pack(fill="x", pady=(0, 10))
         self.period = tk.StringVar(value="7 ngày")
@@ -407,8 +443,52 @@ class ManagerWindow:
             else ""
         )
         self._show_usage(usage)
+        self._show_limits()
+        self._read_limits()
         self._update_buttons()
         self._read_done()
+
+    def _read_limits(self) -> None:
+        """Ask Claude when the tab is open and what is shown has grown old."""
+        if self._limits_reading or self.tabs.select() != str(self.usage_tab):  # type: ignore[no-untyped-call]
+            return
+        now = datetime.now().astimezone()
+        ended = any(limit.resets_at and limit.resets_at <= now for limit in self._limits)
+        age = time.monotonic() - self._limits_read_at
+        if age < (LIMITS_RETRY_SECONDS if ended else LIMITS_SECONDS):
+            return
+        self._limits_reading = True
+
+        def work() -> Callable[[], None]:
+            try:
+                limits = self.manager.limits()
+            except Exception as exc:
+                known = isinstance(exc, (LimitsError, ManagerError))
+                problem = str(exc) if known else NOT_READ
+                return lambda: self._limits_done([], problem)
+            return lambda: self._limits_done(limits, "")
+
+        self._background(work)
+
+    def _limits_done(self, limits: list[Limit], problem: str) -> None:
+        self._limits, self._limits_problem = limits, problem
+        self._limits_read_at = time.monotonic()
+        self._limits_reading = False
+        self._show_limits()
+
+    def _show_limits(self) -> None:
+        """Also on every refresh, so the time left keeps counting."""
+        if self._limits_problem:
+            self.limits_label.configure(text=self._limits_problem, style="Warning.TLabel")
+        elif self._limits:
+            now = datetime.now().astimezone()
+            lines = [
+                f"{limit.label}: đã dùng {limit.percent:.0f}%  ·  "
+                f"{_reset_text(limit.resets_at, now)}"
+                for limit in self._limits
+            ]
+            text = "\n".join(["Hạn mức Claude", *lines])
+            self.limits_label.configure(text=text, style="TLabel")
 
     def _show_usage(self, rows: list[UsageRow]) -> None:
         def cells(row: UsageRow) -> tuple[str, ...]:
@@ -614,6 +694,9 @@ class NewSession(tk.Toplevel):
 def main() -> None:
     with contextlib.suppress(AttributeError, OSError):
         ctypes.windll.shcore.SetProcessDpiAwareness(1)  # else the text is blurred
+    with contextlib.suppress(AttributeError, OSError):
+        # Else the taskbar shows the icon of Python.
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("RemoteAICli.Manager")
     root = tk.Tk()
     try:
         ManagerWindow(root, Manager())

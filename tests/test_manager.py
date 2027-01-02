@@ -20,6 +20,7 @@ from remote_ai_cli import manager as manager_module
 from remote_ai_cli.agent_core import META_LAST_SYNC, META_READY, AgentCore
 from remote_ai_cli.agent_lock import AgentLock, is_held
 from remote_ai_cli.claude_history import ClaudeHistory, open_sessions
+from remote_ai_cli.claude_limits import Limit, LimitsError, parse_limits, read_limits
 from remote_ai_cli.config import AgentConfig, AppConfig, HostConfig, LoggingConfig, PollingConfig
 from remote_ai_cli.db import Database
 from remote_ai_cli.manager import EXISTING, Manager, ManagerError
@@ -494,3 +495,117 @@ def test_window_shows_what_went_wrong(
     wait(lambda: bool(shown))
     assert shown == ["Hỏng rồi"]
     assert enabled(view.start_button)
+
+
+# --- plan limits -------------------------------------------------------------------
+
+
+def limits_answer(**body: Any) -> str:
+    response = {"subtype": "success", "request_id": "limits", "response": body}
+    return json.dumps({"type": "control_response", "response": response})
+
+
+def test_limits_are_read_from_the_cli_answer() -> None:
+    reset = "2027-01-02T19:20:00+00:00"
+    answer = limits_answer(
+        rate_limits_available=True,
+        rate_limits={
+            "five_hour": {"utilization": 8, "resets_at": reset},
+            "seven_day": {"utilization": 0, "resets_at": None},
+            "seven_day_opus": None,
+        },
+    )
+    assert parse_limits(f'not json\n{{"type": "system"}}\n{answer}\n') == [
+        Limit("5 giờ", 8, datetime.fromisoformat(reset)),
+        Limit("Tuần", 0, None),
+    ]
+
+
+@pytest.mark.parametrize(
+    "output,message",
+    [
+        ("", "Chưa đọc được"),
+        (limits_answer(rate_limits_available=True, rate_limits=None), "Chưa đọc được"),
+        (limits_answer(rate_limits_available=False, rate_limits=None), "không có hạn mức"),
+        (
+            json.dumps({"type": "control_response", "response": {"subtype": "error"}}),
+            "Cập nhật Claude",
+        ),
+    ],
+)
+def test_missing_limits_say_why(output: str, message: str) -> None:
+    with pytest.raises(LimitsError, match=message):
+        parse_limits(output)
+
+
+def test_a_silent_cli_is_stopped(tmp_path: Path) -> None:
+    script = tmp_path / "claude.cmd"
+    script.write_text(f'@"{sys.executable}" -c "import time; time.sleep(60)"\n', "utf-8")
+    begun = time.monotonic()
+    with pytest.raises(LimitsError, match="Chưa đọc được"):
+        read_limits(str(script), timeout=1)
+    assert time.monotonic() - begun < 20
+
+
+def test_a_missing_cli_is_named(tmp_path: Path) -> None:
+    with pytest.raises(LimitsError, match="Không tìm thấy Claude"):
+        read_limits(str(tmp_path / "gone.exe"))
+
+
+def test_reset_time_in_words() -> None:
+    pytest.importorskip("tkinter")
+    from remote_ai_cli.manager_window import _reset_text
+
+    now = datetime(2027, 1, 2, 21, 30).astimezone()
+    assert _reset_text(None, now) == "Chưa dùng trong kỳ này"
+    for after, text in (
+        (timedelta(seconds=-5), "Vừa reset"),
+        (timedelta(minutes=12), "Reset lúc 21:42 hôm nay (còn 12 phút)"),
+        (timedelta(hours=4, minutes=50), "Reset lúc 02:20 ngày mai (còn 4 giờ 50 phút)"),
+        (
+            timedelta(days=6, hours=15, minutes=30),
+            "Reset lúc 13:00 Thứ Bảy 09/01 (còn 6 ngày 15 giờ)",
+        ),
+    ):
+        assert _reset_text(now + after, now) == text
+
+
+def test_limits_are_asked_only_on_their_tab_and_not_every_refresh(
+    setup: Setup, window: Any
+) -> None:
+    view, wait = window
+    asked: list[str] = []
+    reset = datetime.now(UTC) + timedelta(hours=2)
+
+    def answer(exe: str) -> list[Limit]:
+        asked.append(exe)
+        return [Limit("5 giờ", 8, reset), Limit("Tuần", 9, None)]
+
+    setup.manager._read_limits = answer
+    wait(lambda: not view._reading)
+    assert asked == []
+    view.tabs.select(view.usage_tab)
+    wait(lambda: "Reset lúc" in view.limits_label.cget("text"))
+    assert "5 giờ: đã dùng 8%" in view.limits_label.cget("text")
+    for _ in range(3):
+        view.refresh()
+        wait(lambda: not view._reading)
+    assert asked == [""]
+
+
+def test_failed_limits_are_explained(setup: Setup, window: Any) -> None:
+    view, wait = window
+
+    def fail(_: str) -> list[Limit]:
+        raise LimitsError("Không tìm thấy Claude")
+
+    setup.manager._read_limits = fail
+    view.tabs.select(view.usage_tab)
+    wait(lambda: "Không tìm thấy Claude" in view.limits_label.cget("text"))
+
+
+def test_window_icon_is_a_real_icon(window: Any) -> None:
+    from remote_ai_cli.manager_window import ICON
+
+    view, _ = window
+    view.root.iconbitmap(default=str(ICON))  # raises when Tk cannot read it
