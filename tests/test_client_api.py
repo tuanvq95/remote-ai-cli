@@ -350,6 +350,19 @@ def test_approve_from_client(env: Env) -> None:
     assert env.client_view(sid)["approvals"] == []
 
 
+def test_request_answered_from_both_sides_counts_once(env: Env) -> None:
+    sid = chat(env, "viec")
+    request = ask_approval(env, sid, "r1")
+    env.client_submit("app-00000001", "/no", session_id=sid, approval_id=request)
+    env.type("/ok")  # the sheet still shows the request until the agent answers
+    env.tick()
+    assert [c for c in env.claude.calls if c[0] == "approval"] == [("approval", "r1", "False")]
+    late = env.client_view(sid)["commands"][-1]
+    assert (late["text"], late["status"]) == ("/ok", "FAILED")
+    assert late["reply"] == "Yêu cầu đã được trả lời hoặc đã hết hiệu lực"
+    assert env.view()["hint"] == ""
+
+
 def test_sample_command_expands(env: Env) -> None:
     sid = chat(env)
     env.client_submit("app-00000001", "/review a.py", session_id=sid)

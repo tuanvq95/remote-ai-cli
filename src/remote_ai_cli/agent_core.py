@@ -617,7 +617,7 @@ class AgentCore:
             or row["status"] != STATUS_PENDING
             or row["session_id"] not in (session_id, "")
         ):
-            raise SessionError("Yêu cầu đã hết hiệu lực — xem lại dòng 3 rồi gõ lại")
+            raise SessionError("Yêu cầu đã được trả lời hoặc đã hết hiệu lực")
 
     def record_provider_approval(self, session_id: str, provider: str, event: Any) -> None:
         """B5/S4-2: a provider mid-turn approval request gets an approvals row.
