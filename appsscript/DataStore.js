@@ -7,7 +7,7 @@
  * - Rows are addressed by row_id, never by row number.
  * - Every cell is escaped on write (formula-injection guard).
  * - Every save takes the next number ("rev") and stamps it on the rows it wrote,
- *   so machine B can ask for "what changed since" (ClientApi.js).
+ *   so the client can ask for "what changed since" (ClientApi.js).
  */
 
 function getDataSheet(spreadsheet) {

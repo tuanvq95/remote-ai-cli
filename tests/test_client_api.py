@@ -1,4 +1,4 @@
-"""Contract tests for machine B's client: the `view` and `submit` actions."""
+"""Contract tests for the client: the `view` and `submit` actions."""
 
 from __future__ import annotations
 

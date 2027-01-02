@@ -2,7 +2,7 @@
 
 - Session registry backed by SQLite (sessions table) — survives restart.
 - create / send_prompt / interrupt / terminate / close, validated against the
-  machine-A project whitelist. The working dir always comes from the project
+  AI-server project whitelist. The working dir always comes from the project
   row in SQLite; command payloads cannot override it (S1-3).
 - provider_session_id is persisted and used to resume after a restart
   (claude `--resume`, codex `thread/resume`), M12.
@@ -289,7 +289,7 @@ class SessionManager:
         return True
 
     def set_mode(self, session_id: str, mode: str) -> None:
-        """Change the permission mode, never above the machine-A configuration."""
+        """Change the permission mode, never above the AI-server configuration."""
         row = self.sessions.get(session_id)
         if row is None:
             raise SessionError(f"Unknown session {session_id}")
@@ -304,7 +304,9 @@ class SessionManager:
         limit = order.index(ceiling if ceiling in order else fallback) if order else -1
         allowed = order[: min(limit + 1, len(order) - 1)]
         if mode not in allowed:
-            raise SessionError(f"Chế độ không hợp lệ hoặc vượt mức máy A. Được chọn: {allowed}")
+            raise SessionError(
+                f"Chế độ không hợp lệ hoặc vượt mức của AI Server. Được chọn: {allowed}"
+            )
         if row["status"] in (ST_RUNNING, ST_PENDING_APPROVAL):
             raise SessionError("Session đang chạy — /stop hoặc chờ xong rồi đổi chế độ")
         self.db.execute("UPDATE sessions SET mode = ? WHERE session_id = ?", (mode, session_id))

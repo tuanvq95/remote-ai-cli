@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-  Gửi thử từ máy B: đọc danh sách, tạo một cuộc chat, chờ câu trả lời.
+  Gửi thử như tab Claude của All-in-One: đọc danh sách, tạo một cuộc chat, chờ câu trả lời.
 .EXAMPLE
   .\scripts\client-smoke.ps1 -Url https://script.google.com/macros/s/.../exec
 .NOTES
@@ -77,7 +77,7 @@ $sent = $null
 try {
     $view = Invoke-Client @{ action = 'view'; session_id = ''; since = 0 }
     $contact = if ($view.last_contact) { $view.last_contact } else { 'chưa có' }
-    Write-Host ('Máy A liên lạc lần cuối: {0} (giờ Web App: {1})' -f $contact, $view.server_time)
+    Write-Host ('AI Server liên lạc lần cuối: {0} (giờ Web App: {1})' -f $contact, $view.server_time)
     Write-Host ('Dự án: {0}' -f (@($view.projects | ForEach-Object { $_.project_id }) -join ', '))
     $null = Invoke-Client @{ action = 'view'; session_id = ''; since = $view.rev }
     if (-not $Project) { $Project = (Read-Host 'Dự án dùng để thử').Trim() }
@@ -113,13 +113,13 @@ try {
     }
     Write-Host ('Trả lời sau {0:N0} giây: {1}' -f $watch.Elapsed.TotalSeconds, $answer)
     if ($status -eq 'DONE' -and $answer -notlike "*$Expected*") { $problem = 'Lệnh xong nhưng không có câu trả lời mong đợi.' }
-    if ($status -notin 'DONE', 'FAILED') { $problem = "Quá $TimeoutSeconds giây, lệnh vẫn là $status. Máy A có đang chạy không?" }
+    if ($status -notin 'DONE', 'FAILED') { $problem = "Quá $TimeoutSeconds giây, lệnh vẫn là $status. AI Server có đang chạy không?" }
 } catch {
     $problem = $_.Exception.Message
 }
 
 if ($sent) {
-    # Leaves no open chat on machine A
+    # Leaves no open chat on the AI server
     try {
         $null = Invoke-Client @{ action = 'submit'; command_id = 'smoke-' + [guid]::NewGuid().ToString('N'); session_id = $sent.session_id; text = '/end' }
     } catch { Write-Host ('Chưa đóng được cuộc chat thử: {0}' -f $_.Exception.Message) -ForegroundColor Yellow }

@@ -1,5 +1,5 @@
 /**
- * WebAppApi.js — doPost(e): the HTTP API of machine A (the agent) and machine B
+ * WebAppApi.js — doPost(e): the HTTP API of the AI server (the agent) and the client
  * (the All-in-One client, ClientApi.js).
  *
  * Request:  POST {"token": "...", "action": "sync"|"claim"|"setup"|"submit"|"view", ...}
@@ -9,7 +9,7 @@
  * token never logged, never in the URL query string.
  */
 
-// Each action takes one token only, so machine B's token cannot act as the agent.
+// Each action takes one token only, so the client's token cannot act as the agent.
 const ACTION_TOKENS = {
   sync: 'AGENT_TOKEN',
   claim: 'AGENT_TOKEN',
@@ -159,7 +159,7 @@ function handleSync_(store, body) {
   return { commands: commands, server_time: now };
 }
 
-/** Replace the project list (ids and names only) with machine A's. */
+/** Replace the project list (ids and names only) with the AI server's. */
 function applyProjects_(store, projects) {
   const incoming = projects
     .filter(function (p) {

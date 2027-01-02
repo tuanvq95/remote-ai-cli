@@ -1,5 +1,5 @@
 /**
- * OnEdit.js — machine B input path: the two pickers, the input box and the
+ * OnEdit.js — input on the sheet: the two pickers, the input box and the
  * "Ghi chú" column.
  * Every other edit is ignored (the next render restores derived cells).
  */

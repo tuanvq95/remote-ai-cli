@@ -47,7 +47,7 @@ def test_new_then_prompt_round_trip(env: Env) -> None:
     env.tick()
     assert env.row("xin chao")[STATUS:NOTE] == ["xong", "chao ban"]
     assert env.view()["sessions"] == [["> 1", "api", "claude", "rảnh"]]
-    assert "Giờ máy A" in env.view()["header"]
+    assert "Giờ AI Server" in env.view()["header"]
 
 
 def test_open_session_is_the_target(env: Env) -> None:
@@ -430,7 +430,7 @@ def test_ok_follows_the_request_that_was_shown(env: Env) -> None:
     env.tick()
     env.type("/ok")  # the sheet shows r1 ...
     env.claude.emit(env.session_id(), ProviderEvent("approval_cancelled", "", approval_id="r1"))
-    env.tick()  # ... which is gone by the time machine A reads the line
+    env.tick()  # ... which is gone by the time the AI server reads the line
     assert answered(env) == []
     assert "hết hiệu lực" in env.row("/ok")[REPLY]
 

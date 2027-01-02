@@ -73,7 +73,7 @@ class Transport(Protocol):
         """Ship queued mirrors in one request; keep them for later on failure.
 
         `send_output` runs first when there is something to ship. If it returns
-        False the mirrors wait too: machine B stops asking once a command is
+        False the mirrors wait too: the client stops asking once a command is
         done, so the answer must be there before the status."""
         ...
 

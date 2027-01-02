@@ -140,8 +140,8 @@ function takeSamples_(ui) {
 }
 
 /** Generate one token, once. It is never logged: read it in the editor at
- *  Project Settings > Script properties. AGENT_TOKEN is machine A's,
- *  CLIENT_TOKEN is the All-in-One tab's on machine B. */
+ *  Project Settings > Script properties. AGENT_TOKEN is the AI server's,
+ *  CLIENT_TOKEN is the All-in-One client's. */
 function ensureToken_(propertyName) {
   const props = PropertiesService.getScriptProperties();
   if (props.getProperty(propertyName)) return;

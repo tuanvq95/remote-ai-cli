@@ -2,7 +2,7 @@
  * Commands.js — turn one typed line into a command row (main.md §3).
  *
  * Handled here immediately (§3.4): /open, /help, invalid commands, sample
- * command expansion. Everything else is queued for the agent on machine A.
+ * command expansion. Everything else is queued for the agent on the AI server.
  */
 
 const HELP_TEXT = [

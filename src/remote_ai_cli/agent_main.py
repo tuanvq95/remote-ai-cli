@@ -77,7 +77,7 @@ def main() -> None:
     setup_logging(cfg.logging)
 
     db = Database(PROJECT_ROOT / "data" / "agent.sqlite")
-    # S1-2: machine-A config is the authoritative project whitelist.
+    # S1-2: AI-server config is the authoritative project whitelist.
     ProjectRegistry(cfg, db).sync()
 
     transport = build_transport(cfg)

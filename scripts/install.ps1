@@ -1,4 +1,4 @@
-# Remote AI Controller -Machine A installation (M13)
+# Remote AI Controller - AI server installation (M13)
 # Run once per deployment from an elevated-or-not PowerShell:
 #   powershell -ExecutionPolicy Bypass -File scripts\install.ps1
 # Idempotent: safe to re-run (upgrade path).
@@ -70,7 +70,7 @@ if ($existing) {
     $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive
     Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger `
         -Settings $settings -Principal $principal `
-        -Description "Remote AI Controller agent (machine A)" | Out-Null
+        -Description "Remote AI Controller agent (AI server)" | Out-Null
 }
 
 Write-Host ""

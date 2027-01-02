@@ -8,7 +8,7 @@ apps_script:
   max_retries: 3
 
 host:
-  # Unique id for this machine A. Change per deployment.
+  # Unique id for this AI server. Change per deployment.
   id: host-a1
   name: dev-machine
   heartbeat_interval_seconds: 30
@@ -36,7 +36,7 @@ logging:
   backup_count: 5
 
 agent:
-  # A command that waited longer than this (machine A was off) is refused, not run late.
+  # A command that waited longer than this (the AI server was off) is refused, not run late.
   command_ttl_seconds: 300
   # M08: maximum concurrent sessions on this host.
   max_sessions: 10

@@ -1,5 +1,5 @@
 /**
- * ClientApi.js — the actions of machine B's All-in-One tab (CLIENT_TOKEN).
+ * ClientApi.js — the actions of the All-in-One client (CLIENT_TOKEN).
  *
  * view: the lists (projects, sessions, samples, unfinished commands, requests
  * waiting for approval) in full, and the conversation of one session from the

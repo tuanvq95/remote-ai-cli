@@ -1,4 +1,4 @@
-# Installation & Operations Guide — máy A (agent)
+# Installation & Operations Guide — AI Server (agent)
 
 > Trước khi bắt đầu: deploy Apps Script Web App theo
 > [appsscript-deploy.md](appsscript-deploy.md) — lấy `RAI_WEBAPP_URL` +
@@ -33,7 +33,7 @@ RAI_AGENT_TOKEN=<AGENT_TOKEN trong Script properties>
 
 `config.yaml` (không chứa secret):
 
-- `host.id` — id duy nhất của máy A
+- `host.id` — id duy nhất của AI Server
 - `agent.projects` — whitelist dự án (nguồn duy nhất; sheet không thêm được)
 - `agent.claude` / `agent.codex` — exe, permission_mode, approval_policy
 - `polling.*` — chu kỳ poll thích ứng (busy 4s / idle 25s / deep-idle 60s)
@@ -51,7 +51,7 @@ RAI_AGENT_TOKEN=<AGENT_TOKEN trong Script properties>
 ## 4. Security checklist
 
 - [ ] `.env` không nằm trong git (`.gitignore` đã loại trừ)
-- [ ] Token chỉ có trong Script Properties + `.env` máy A
+- [ ] Token chỉ có trong Script Properties + `.env` AI Server
 - [ ] Trang tính không share cho người khác
 - [ ] `agent.projects` chỉ chứa dự án thật sự muốn cho AI chạy
 - [ ] `project_root_dirs` (tùy chọn) giới hạn thêm phạm vi thư mục

@@ -154,7 +154,7 @@ class ApprovalManager:
         decision: str,
         decided_by: str = "",
     ) -> str | None:
-        """Apply a machine-B decision to a pending approval.
+        """Apply a client decision to a pending approval.
 
         Returns the resulting status when a transition happened, else None.
         """

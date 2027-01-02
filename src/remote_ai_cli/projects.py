@@ -1,4 +1,4 @@
-"""Project registry (S1-2): machine-A config is the authoritative whitelist.
+"""Project registry (S1-2): AI-server config is the authoritative whitelist.
 
 Nothing in the sheet or in command payloads may add or enable a project.
 Projects are declared in config.yaml and synced into SQLite on every boot;

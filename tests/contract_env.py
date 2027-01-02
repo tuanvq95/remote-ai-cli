@@ -156,7 +156,7 @@ class Env:
                 return list(line)
         raise AssertionError(f"{content!r} not in {self.view()['history']}")
 
-    # --- machine B's All-in-One tab -------------------------------------------
+    # --- the All-in-One client -------------------------------------------
 
     def post_client(self, action: str, **body: Any) -> dict[str, Any]:
         reply: dict[str, Any] = self.bridge.call("client", body={"action": action, **body})

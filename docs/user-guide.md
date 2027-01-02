@@ -14,10 +14,10 @@ Một sheet `Điều khiển`, 3 vùng, 4 dòng đầu cố định:
 | Phải (`M:Q`) | Dòng 1–4: lệnh hệ thống theo nhóm và tên 3 lệnh mẫu đầu. Từ dòng 5: bảng lệnh mẫu của bạn |
 
 Chọn **Dự án** thì chỉ còn session của dự án đó và mở session dùng gần nhất.
-Danh sách dự án do máy A gửi lên khi agent khởi động. Chọn **Session** (hoặc
+Danh sách dự án do AI Server gửi lên khi agent khởi động. Chọn **Session** (hoặc
 `/open <số>`) thì vùng giữa được xóa và nạp lịch sử của session đó.
 
-Lỡ sửa hỏng bố cục: khởi động lại agent ở máy A, bố cục được dựng lại (lịch sử
+Lỡ sửa hỏng bố cục: khởi động lại agent ở AI Server, bố cục được dựng lại (lịch sử
 và lệnh mẫu giữ nguyên).
 
 Cột "Ghi chú" là của bạn: Agent không ghi đè. Trả lời dài được chia nhiều dòng.
@@ -52,7 +52,7 @@ Cột "Ghi chú" là của bạn: Agent không ghi đè. Trả lời dài đư�
 | `/stop` | Ngắt lượt đang chạy, giữ session |
 | `/end` | Đóng session |
 | `/resume` | Mở lại session đã đóng hoặc lỗi |
-| `/mode <chế độ>` | Claude: `plan`, `dontAsk`, `default`, `acceptEdits`. Codex: `read-only`, `workspace-write`. Không vượt mức cấu hình ở máy A |
+| `/mode <chế độ>` | Claude: `plan`, `dontAsk`, `default`, `acceptEdits`. Codex: `read-only`, `workspace-write`. Không vượt mức cấu hình ở AI Server |
 | `/ok` | Đồng ý hành động đang chờ duyệt |
 | `/no [lý do]` | Từ chối hành động đang chờ duyệt |
 | `/clear` | Xóa ngữ cảnh AI, giữ session và lịch sử trên Sheet |
@@ -78,4 +78,4 @@ thay `{noidung}` bằng phần còn lại rồi gửi cho AI.
 
 Session: `đang tạo` · `rảnh` · `chạy` · `chờ duyệt` · `lỗi` (dùng `/resume`) · `đóng`.
 
-`/help`, `/open` và lệnh sai được Sheet xử lý ngay, không cần máy A.
+`/help`, `/open` và lệnh sai được Sheet xử lý ngay, không cần AI Server.

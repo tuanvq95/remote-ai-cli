@@ -218,12 +218,12 @@ def test_non_sensitive_action_needs_no_approval(tmp_path: Path) -> None:
 
 
 def test_approve_command_action_updates_approval(tmp_path: Path) -> None:
-    """APPROVE command from machine B decides a pending command-level approval."""
+    """APPROVE command from the client decides a pending command-level approval."""
     cfg = make_cfg(approve_actions=["TERMINATE"])
     core, db, _sheets = make_core(tmp_path, [], cfg)
     aid = core.approvals.create_request("s1", "cmd-x", "TERMINATE", "detail")
 
-    # Machine B sends APPROVE with approval_id in payload.
+    # The client sends APPROVE with approval_id in payload.
     from remote_ai_cli.repositories import CommandRepository
 
     repo = CommandRepository(db)

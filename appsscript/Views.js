@@ -121,7 +121,7 @@ function alignProjectFilter_(store, open) {
   if (!project) return '';
   const session = open ? store.find('session', 'session_id', open) : null;
   if (session) project = session.project_id;
-  // Removed from machine A's config, or a /new that named no real project.
+  // Removed from the AI server's config, or a /new that named no real project.
   if (!store.find('project', 'project_id', project)) project = '';
   setSelectedProject_(project);
   return project;
@@ -185,7 +185,7 @@ function renderHeader_(sheet, store, open) {
         'Chế độ: ' + (session.mode || 'mặc định'),
       ]
     : ['Chưa mở session'];
-  parts.push('Giờ máy A: ' + (formatTime_(beat) || 'chưa kết nối'));
+  parts.push('Giờ AI Server: ' + (formatTime_(beat) || 'chưa kết nối'));
   sheet.getRange(1, COLUMN_CONTENT).setValue(safeText(parts.join('  |  ')));
 
   // /ok answers the oldest request first: show that one.

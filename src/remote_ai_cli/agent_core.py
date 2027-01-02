@@ -527,7 +527,7 @@ class AgentCore:
 
     def _handle_control(self, row: sqlite3.Row, payload: dict[str, Any]) -> None:
         """Dispatch a typed "/..." command. The row already carries the session
-        that was open on machine B when the line was typed."""
+        that was open on the client when the line was typed."""
         name = str(payload.get("name", "")).lower()
         session_id = str(row["session_id"] or "")
 
@@ -610,7 +610,7 @@ class AgentCore:
         self.resume_pending_approvals()
 
     def _check_approval(self, session_id: str, approval_id: str) -> None:
-        """/ok and /no answer the request machine B was shown, and no other."""
+        """/ok and /no answer the request the client was shown, and no other."""
         row = self.approvals.get(approval_id)
         if (
             row is None
@@ -665,7 +665,7 @@ class AgentCore:
     # --- approval workflow (M11) ------------------------------------------------
 
     def _handle_approval_decision(self, action: str, payload: dict[str, Any]) -> None:
-        """APPROVE/DENY command from machine B: decide a pending approval.
+        """APPROVE/DENY command from the client: decide a pending approval.
 
         One row covers both surfaces (S4/B5): when the approvals row carries a
         provider_approval_id, the decision is answered on the provider too;
@@ -716,7 +716,7 @@ class AgentCore:
         """Persist event to SQLite first (recovery); flush_output_once ships it.
 
         ANSI escapes are stripped at the boundary (M10): output cells hold
-        plain text; machine B renders what it receives as-is. Without an
+        plain text; the client renders what it receives as-is. Without an
         explicit command_id the event belongs to the session's running prompt.
         """
         self._last_activity = time.monotonic()

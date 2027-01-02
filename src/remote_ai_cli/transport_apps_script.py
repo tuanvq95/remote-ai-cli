@@ -4,7 +4,7 @@ Commands, output, sessions and
 heartbeat go through the Apps Script Web App (doPost), never through the
 Google Sheets API. Approval decisions are typed commands (/ok, /no).
 
-Command mapping (machine B rows -> agent actions):
+Command mapping (client rows -> agent actions):
   typed text not starting with "/"        -> SEND_PROMPT {prompt}
   "/new <project> <provider> [title]"     -> CREATE_SESSION
   "/stop" "/end" "/resume" "/status" "/mode" "/ok" "/no" "/open" "/help"
@@ -76,7 +76,7 @@ def classify_typed(text: str) -> tuple[str, dict[str, Any]]:
 
 
 def _age(created: Any, now: Any) -> float:
-    """Seconds between two server timestamps, so machine A's clock is irrelevant."""
+    """Seconds between two server timestamps, so the AI server's clock is irrelevant."""
     try:
         delta = datetime.fromisoformat(str(now)) - datetime.fromisoformat(str(created))
     except (ValueError, TypeError):

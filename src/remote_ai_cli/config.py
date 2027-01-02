@@ -73,11 +73,11 @@ class CodexConfig(BaseModel):
 
 
 class ProjectConfig(BaseModel):
-    """One whitelisted project, declared on machine A (authoritative)."""
+    """One whitelisted project, declared on the AI server (authoritative)."""
 
     project_id: str = Field(min_length=1, pattern=r"^[A-Za-z0-9_-]+$")
     name: str = ""
-    # Absolute working directory on machine A.
+    # Absolute working directory on the AI server.
     working_dir: str
 
 
